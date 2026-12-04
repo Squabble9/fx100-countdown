@@ -77,7 +77,7 @@ async function gql(q){
 async function poll(){
   try{
     if(!ADDRESS){idle('no wallet set — add ?address=0x…');return}
-    const d=await gql(`{ positions(first:20,orderBy:openedAt,orderDirection:desc,where:{account:"${ADDRESS}"}){ id marketIndex isLong sizeInUsd leverage openedAt } }`);
+    const d=await gql(`{ positions(first:20,orderBy:openedAt,orderDirection:desc,where:{account:"${ADDRESS}"}){ id marketIndex isLong sizeInUsd leverage openedAt updatedAt } }`);
     const ps=(d.positions||[]).filter(p=>Number(p.sizeInUsd)>0);
     const now=Date.now()/1000;
     // most recent close/liquidation event for the flash
@@ -110,7 +110,7 @@ function render(now){
   } else {
     const sym=(MARKETS[hero.marketIndex]||('MKT '+hero.marketIndex));
     const lev=(Number(hero.leverage)/1e4).toFixed(0);
-    const remain=hero.openedAt+WINDOW-now;
+    const remain=(Number(hero.updatedAt)||hero.openedAt)+WINDOW-now;
     const hud=$('hud');
     if(remain>0){
       hud.className='hud';
@@ -134,7 +134,7 @@ function render(now){
     if(state.lastClosed&&now-state.lastClosed.timestamp<8&&state.lastClosed.marketIndex===hero.marketIndex){renderClosed(state.lastClosed,true);}
   }
   for(const p of others){
-    const remain=p.openedAt+WINDOW-now;
+    const remain=(Number(p.updatedAt)||p.openedAt)+WINDOW-now;
     const sym=(MARKETS[p.marketIndex]||('MKT '+p.marketIndex));
     const r=document.createElement('div');r.className='row';
     r.innerHTML=`<span class="s">${sym}</span><span>${p.isLong?'LONG':'SHORT'}</span><span class="x">${(Number(p.leverage)/1e4).toFixed(0)}x</span><span class="t">${remain>0?fmt(remain):'m16'}</span>`;
