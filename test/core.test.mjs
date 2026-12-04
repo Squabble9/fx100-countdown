@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const src=html.match(/\/\/ <core>([\s\S]*?)\/\/ <\/core>/)?.[1];
 assert.ok(src,'index.html must contain a // <core> … // </core> block');
-const C=new Function(src+';return {WINDOW,fmt,fmtUp,money,keyOf,maintRate,metrics,phaseOf,pickHero,classifyEvents,clockOffset,validAddress,buildQuery};')();
+const C=new Function(src+';return {pct,WINDOW,fmt,fmtUp,money,keyOf,maintRate,metrics,phaseOf,pickHero,classifyEvents,clockOffset,validAddress,buildQuery};')();
 
 // Real position from Base Sepolia: NEAR long, $100 at 50x, opened 1796380140, liquidated 1796381044 (904s later).
 const NEAR={marketIndex:'12',isLong:true,sizeInUsd:'100000000000000000000000000000000',sizeInTokens:'30268568292830000000',
@@ -85,6 +85,14 @@ test('classifyEvents: liquidation, full close, partial close; nothing shown twic
   assert.deepEqual(out.map(e=>e.kind),['liquidated','partial','closed']);
   assert.ok(Math.abs(out[0].pnl+1.0448)<0.001);assert.equal(out[0].key,'12:L');assert.equal(out[2].key,'2:S');
   assert.deepEqual(C.classifyEvents(ev,new Set(),seen,1002,false),[]);
+});
+test('classifyEvents: close result as % of margin, from remembered margin or the closing order',()=>{
+  const ev=[{id:'x',orderType:'2',marketIndex:'1',isLong:true,pnlUsd:'5'+'0'.repeat(30),timestamp:10},
+            {id:'y',orderType:'5',marketIndex:'12',isLong:true,pnlUsd:'-1044843367460708439495073885604',initialCollateralDeltaAmount:'1999975',timestamp:10},
+            {id:'z',orderType:'2',marketIndex:'2',isLong:true,pnlUsd:'5'+'0'.repeat(30),timestamp:10}];
+  const out=C.classifyEvents(ev,new Set(),new Set(),11,false,{'1:L':20});
+  assert.equal(out[0].pct,25);assert.ok(Math.abs(out[1].pct+52.24)<0.01);assert.equal(out[2].pct,null);
+  assert.equal(C.pct(25),'+25.0%');assert.equal(C.pct(-52.24),'\u221252.2%');assert.equal(C.pct(1284),'+1284%');
 });
 test('classifyEvents: on first load old history is silent, a just-happened event still shows',()=>{
   const ev=[{id:'n',orderType:'5',marketIndex:'12',isLong:true,pnlUsd:'-1',timestamp:995},{id:'o',orderType:'2',marketIndex:'1',isLong:true,pnlUsd:'1',timestamp:100}];

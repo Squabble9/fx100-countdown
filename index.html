@@ -21,7 +21,7 @@
   body{font-family:var(--sans);color:var(--ink);padding:14px;width:508px;-webkit-font-smoothing:antialiased}
 
   .hud{--tone:var(--green);width:480px;position:relative;overflow:hidden;border-radius:14px;border:1px solid var(--line);
-    background:linear-gradient(160deg,var(--card-hi),transparent 55%),var(--card);box-shadow:var(--shadow);padding:14px 18px 13px 22px;
+    background:linear-gradient(160deg,var(--card-hi),transparent 55%),var(--card);box-shadow:var(--shadow);padding:16px 20px 16px 24px;
     transition:border-color .5s}
   .hud[data-tone="amber"]{--tone:var(--amber)} .hud[data-tone="red"]{--tone:var(--red)} .hud[data-tone="neutral"]{--tone:var(--neutral)}
   /* tone rail + ambient glow: the whole card takes the colour of the current state */
@@ -40,54 +40,55 @@
   .hud.pop .sweep{animation:sweep .9s ease-out}
   @keyframes sweep{0%{opacity:1;transform:translateX(-100%)}100%{opacity:0;transform:translateX(100%)}}
 
-  .top{display:flex;align-items:center;gap:10px;height:22px}
-  .live{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:800;letter-spacing:.16em;color:var(--green)}
-  .live i{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.6s infinite}
+  .top{display:flex;align-items:center;gap:11px;height:28px}
+  .live{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:800;letter-spacing:.16em;color:var(--green)}
+  .live i{width:9px;height:9px;border-radius:50%;background:currentColor;animation:pulse 1.6s infinite}
   .live.off{color:var(--muted)} .live.off i{animation:none}
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
-  .pair{display:flex;align-items:baseline;gap:7px;font-size:13px;font-weight:800;letter-spacing:.05em}
-  .pair .side{font-size:10px;letter-spacing:.12em;padding:2px 6px;border-radius:4px;background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+  .pair{display:flex;align-items:baseline;gap:8px;font-size:18px;font-weight:800;letter-spacing:.05em}
+  .pair .side{font-size:12px;letter-spacing:.1em;padding:3px 7px;border-radius:4px;background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
   .pair .side.short{background:color-mix(in srgb,var(--red) 18%,transparent);color:var(--red)}
-  .pair .lev{font-family:var(--mono);font-weight:500;color:var(--muted);font-size:12px}
-  .badge{margin-left:auto;font-size:10px;font-weight:800;letter-spacing:.13em;padding:4px 10px;border-radius:999px;white-space:nowrap;
+  .pair .lev{font-family:var(--mono);font-weight:500;color:var(--muted);font-size:15px}
+  .badge{margin-left:auto;font-size:12.5px;font-weight:800;letter-spacing:.11em;padding:5px 12px;border-radius:999px;white-space:nowrap;
     color:var(--tone);border:1px solid color-mix(in srgb,var(--tone) 55%,transparent);background:color-mix(in srgb,var(--tone) 13%,transparent);transition:color .5s,border-color .5s,background .5s}
   .hud.solid .badge{background:var(--tone);border-color:var(--tone);color:#0d1012}
   :root[data-theme="light"] .hud.solid .badge{color:#fff}
 
-  .main{display:flex;align-items:flex-end;justify-content:space-between;margin-top:8px}
-  .label{font-family:var(--mono);font-size:10.5px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted)}
-  .time{font-family:var(--mono);font-weight:500;font-size:62px;line-height:1;margin-top:5px;color:var(--ink);white-space:nowrap;transition:color .5s}
+  .main{display:flex;align-items:flex-end;justify-content:space-between;margin-top:12px}
+  .label{font-family:var(--mono);font-size:13px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
+  .time{font-family:var(--mono);font-weight:500;font-size:72px;line-height:1;margin-top:6px;color:var(--ink);white-space:nowrap;transition:color .5s}
   .time i{display:inline-block;font-style:normal;text-align:center;width:.6em}
   .time i.c{width:.3em}
   .hud.tint .time{color:var(--tone);text-shadow:0 0 26px color-mix(in srgb,var(--tone) 45%,transparent)}
   .hud.tick .time{animation:tick 1s ease-out infinite}
   @keyframes tick{0%{transform:scale(1.045)}35%,100%{transform:none}}
-  .time.sm{font-size:50px}
+  .time.sm{font-size:58px}
   .pnl{text-align:right;padding-bottom:3px}
-  .pnl .v{font-family:var(--mono);font-size:25px;font-weight:500;line-height:1.1;margin-top:6px}
-  .pnl .p{font-size:12px;font-weight:700;margin-top:1px}
+  .pnl .v{font-family:var(--mono);font-size:36px;font-weight:500;line-height:1.1;margin-top:6px}
+  .pnl .p{font-size:13px;font-weight:700;margin-top:1px}
   .pos{color:var(--green)} .neg{color:var(--red)} .flat{color:var(--muted)}
 
   /* 15 cells = 15 minutes of protection, draining right to left */
-  .segs{display:grid;grid-template-columns:repeat(15,1fr);gap:3px;margin-top:11px}
-  .segs b{height:5px;border-radius:2px;background:var(--track);overflow:hidden}
+  .segs{display:grid;grid-template-columns:repeat(15,1fr);gap:4px;margin-top:14px}
+  .segs b{height:7px;border-radius:3px;background:var(--track);overflow:hidden}
   .segs u{display:block;height:100%;width:0;background:var(--tone);box-shadow:0 0 8px var(--tone);transition:width .95s linear,background .5s}
 
   .stats{display:grid;grid-template-columns:1fr 1fr 1fr 1.25fr;gap:10px;margin-top:11px;padding-top:10px;border-top:1px solid var(--line)}
-  .stats .k{font-size:9px;font-weight:800;letter-spacing:.14em;color:var(--muted)}
-  .stats .n{font-family:var(--mono);font-size:13.5px;font-weight:500;margin-top:3px;white-space:nowrap}
+  .stats .k{font-size:11px;font-weight:800;letter-spacing:.14em;color:var(--muted)}
+  .stats .n{font-family:var(--mono);font-size:15px;font-weight:500;margin-top:3px;white-space:nowrap}
   .meter{height:4px;border-radius:2px;background:var(--track);margin-top:7px;overflow:hidden}
   .meter u{display:block;height:100%;width:0;background:var(--tone);transition:width .6s,background .5s}
-  .foot{margin-top:10px;font-size:12px;word-spacing:.14em;font-weight:500;color:var(--muted);min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .foot{margin-top:13px;font-size:16px;word-spacing:.14em;font-weight:500;color:var(--muted);min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .foot b{color:var(--ink);font-weight:700}
+  .hud:not(.detail) .stats{display:none}
   .hud.bare .stats,.hud.bare .pnl{display:none}
 
   .strip{margin-top:8px;width:480px;display:flex;flex-direction:column;gap:5px}
-  .row{--tone:var(--green);display:grid;grid-template-columns:54px 50px 34px 1fr 76px 66px;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);
-    border-left:3px solid var(--tone);border-radius:9px;padding:7px 12px;font-size:12px;font-weight:700;box-shadow:var(--shadow)}
+  .row{--tone:var(--green);display:grid;grid-template-columns:58px 58px 40px 1fr 70px 78px;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);
+    border-left:3px solid var(--tone);border-radius:9px;padding:9px 14px;font-size:15px;font-weight:700;box-shadow:var(--shadow)}
   .row[data-tone="amber"]{--tone:var(--amber)} .row[data-tone="red"]{--tone:var(--red)} .row[data-tone="neutral"]{--tone:var(--neutral)}
   .row .s{font-family:var(--mono);font-weight:500;letter-spacing:.05em}
-  .row .d{font-size:10px;letter-spacing:.1em}
+  .row .d{font-size:12px;letter-spacing:.1em}
   .row .x{font-family:var(--mono);font-weight:500;color:var(--muted)}
   .row .m{height:3px;border-radius:2px;background:var(--track);overflow:hidden}
   .row .m u{display:block;height:100%;background:var(--tone)}
@@ -130,6 +131,7 @@ const num30=v=>Number(BigInt(v)/10n**18n)/1e12;            // 1e30 fixed-point U
 const pad=n=>String(n).padStart(2,'0');
 const fmt=s=>{s=Math.max(0,Math.ceil(s));return pad(Math.floor(s/60))+':'+pad(s%60)};
 const fmtUp=s=>{s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600);return '+'+(h?h+':':'')+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
+const pct=v=>{const a=Math.abs(v);return (v<0?'\u2212':'+')+(a>=1000?a.toFixed(0):a.toFixed(1))+'%'};
 const money=(v,signed)=>{const a=Math.abs(v);const t=a.toLocaleString('en-US',a>=1000?{maximumFractionDigits:0}:{minimumFractionDigits:2,maximumFractionDigits:2});
   return (v<0?'−':signed?'+':'')+'$'+t};
 const price=v=>'$'+v.toLocaleString('en-US',v>=1000?{maximumFractionDigits:1}:v>=1?{minimumFractionDigits:2,maximumFractionDigits:3}:{maximumSignificantDigits:4});
@@ -176,13 +178,15 @@ function pickHero(open,mode,market,now){
 }
 
 // Turns executed decrease orders into things worth announcing. Order type 5 is a liquidation on FX100.
-function classifyEvents(events,openKeys,seen,chainNow,first){
+function classifyEvents(events,openKeys,seen,chainNow,first,collOf){
   const out=[];
   for(const e of events){
     if(seen.has(e.id))continue; seen.add(e.id);
     if(first&&chainNow-e.timestamp>15)continue;  // history from before the overlay was opened
-    const key=keyOf(e);
-    out.push({id:e.id,key,marketIndex:e.marketIndex,isLong:e.isLong,timestamp:e.timestamp,pnl:num30(e.pnlUsd||0),
+    const key=keyOf(e),pnl=num30(e.pnlUsd||0);
+    // margin the position held: last value this overlay saw, else what the closing order reports
+    const coll=(collOf&&collOf[key])||Number(e.initialCollateralDeltaAmount||0)/1e6;
+    out.push({id:e.id,key,marketIndex:e.marketIndex,isLong:e.isLong,timestamp:e.timestamp,pnl,pct:coll>0?pnl/coll*100:null,
       kind:String(e.orderType)==='5'?'liquidated':openKeys.has(key)?'partial':'closed'});
   }
   return out;
@@ -194,7 +198,7 @@ const clockOffset=sample=>sample==null?0:sample>1?sample:sample<-15?sample+2:0;
 
 const buildQuery=(a,withMarkets)=>`{ _meta{block{timestamp}}
  positions(first:100,orderBy:updatedAt,orderDirection:desc,where:{account:"${a}",sizeInUsd_gt:"0"}){ id marketIndex isLong sizeInUsd sizeInTokens collateralAmount collateralTokenPriceMin leverage openedAt updatedAt }
- tradeActions(first:10,orderBy:timestamp,orderDirection:desc,where:{account:"${a}",eventName:"OrderExecuted",orderType_in:["2","3","4","5"]}){ id orderType marketIndex isLong pnlUsd timestamp }
+ tradeActions(first:10,orderBy:timestamp,orderDirection:desc,where:{account:"${a}",eventName:"OrderExecuted",orderType_in:["2","3","4","5"]}){ id orderType marketIndex isLong pnlUsd initialCollateralDeltaAmount timestamp }
  tokenPrices(first:100){ id minPrice maxPrice }${withMarkets?' marketInfos(first:100){ marketIndex indexToken }':''} }`;
 // </core>
 
@@ -204,6 +208,8 @@ const NET=Q.get('net')||'sepolia';
 const MODE=Q.get('mode')||'latest';            // latest | soonest | pin<N>
 const MARKET=Q.get('market');                  // e.g. BTC — only ever show this market as the hero
 const MM=parseFloat(Q.get('mm'))/100||0;       // maintenance margin override, in percent of size
+const USD=Q.get('pnl')==='usd';                // show PnL in dollars instead of % of margin
+const DETAIL=Q.get('detail')==='1';            // extra row: entry, mark, est. liquidation price
 const DEMO=Q.has('demo')?(Q.get('demo')||'all'):null;
 const SUBGRAPH=Q.get('subgraph')||{sepolia:'https://api.goldsky.com/api/public/project_cmgz5g9sl0065xhp2aqd9c6sv/subgraphs/synthetics-stats/v0.3.3/gn'}[NET];
 document.documentElement.dataset.theme=Q.get('theme')==='light'?'light':'dark';
@@ -212,7 +218,7 @@ if(Q.get('strip')==='0')document.getElementById('strip').hidden=true;
 
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const state={open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,prevUpd:{},rescued:{},error:null};
+const state={coll:{},open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,prevUpd:{},rescued:{},error:null};
 const STORE='fx100cd:'+ADDRESS;
 try{state.rescued=JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(e){}
 const saveRescued=()=>{try{localStorage.setItem(STORE,JSON.stringify(state.rescued))}catch(e){}};
@@ -236,12 +242,13 @@ function ingest(d){
   for(const m of d.marketInfos||[])state.tokenOf[m.marketIndex]=m.indexToken;
   for(const t of d.tokenPrices||[])state.prices[t.id]={min:t.minPrice,max:t.maxPrice};
   const open=d.positions||[],keys=new Set(open.map(keyOf));
-  const news=classifyEvents(d.tradeActions||[],keys,state.seen,chain,state.first);
+  const news=classifyEvents(d.tradeActions||[],keys,state.seen,chain,state.first,state.coll);
+  state.coll=Object.fromEntries(open.map(p=>[keyOf(p),Number(p.collateralAmount)/1e6*(Number(p.collateralTokenPriceMin||1e24)/1e24)]));
   const big=news.find(e=>e.kind==='liquidated')||news.find(e=>e.kind==='closed');
   if(big)state.flash={...big,until:Date.now()+(big.kind==='liquidated'?14000:9000),fresh:true};
-  for(const e of news)if(e.kind==='partial')state.toast={key:e.key,until:Date.now()+7000,html:'partial close · realised <b>'+money(e.pnl,true)+'</b> · <b>window restarted</b>'};
+  for(const e of news)if(e.kind==='partial')state.toast={key:e.key,until:Date.now()+7000,html:'partial close · <b>window restarted</b>'};
   for(const p of open){const k=keyOf(p),prev=state.prevUpd[k];
-    if(prev&&p.updatedAt>prev&&!news.some(e=>e.key===k))state.toast={key:k,until:Date.now()+7000,html:'position updated · <b>15:00 window restarted</b>'};}
+    if(prev&&p.updatedAt>prev&&!news.some(e=>e.key===k))state.toast={key:k,until:Date.now()+7000,html:'position updated · <b>window restarted</b>'};}
   state.prevUpd=Object.fromEntries(open.map(p=>[keyOf(p),p.updatedAt]));
   let dirty=false;for(const k in state.rescued)if(!keys.has(k)){delete state.rescued[k];dirty=true}
   if(dirty)saveRescued();
@@ -270,6 +277,7 @@ function setHud(phase,tone,cls){
   const hud=$('hud');
   hud.dataset.tone=tone;hud.dataset.phase=phase;
   for(const c of ['alarm','tick','tint','solid','bare'])hud.classList.toggle(c,cls.includes(c));
+  hud.classList.toggle('detail',DETAIL);
   if(phase!==lastPhase){
     hud.classList.remove('pop','shake');void hud.offsetWidth;
     if(lastPhase!==null)hud.classList.add(phase==='liquidated'?'shake':'pop');
@@ -283,14 +291,14 @@ function setHead(mi,isLong,lev){
   put('lev',lev?esc(lev)+'x':'');
 }
 const PHASES={
-  protected:{tone:'green',label:'Protection window',badge:'PROTECTED',note:'liquidation shield active · <b>no forced close</b>',cls:''},
-  final:    {tone:'green',label:'Protection window',badge:'FINAL 60s',note:'shield drops at 00:00 · <b>standard perp rules next</b>',cls:'tint tick solid'},
-  rescue:   {tone:'amber',label:'Shield holding · recover before',badge:'RESCUE',note:'past liquidation price · <b>kept alive by the shield</b>',cls:'tint alarm solid'},
-  lastcall: {tone:'red',  label:'Shield holding · recover before',badge:'LAST CHANCE',note:'still past liquidation price · <b>liquidated at 00:00</b>',cls:'tint alarm tick solid'},
-  rescued:  {tone:'green',label:'Protection window',badge:'RESCUED',note:'back above liquidation price · <b>saved by the shield</b>',cls:'solid'},
-  profit:   {tone:'green',label:'Protection window',badge:'BACK IN PROFIT',note:'shield held, trade is green again · <b>rescued</b>',cls:'tint solid'},
-  standard: {tone:'neutral',label:'Minute 16 · unprotected for',badge:'STANDARD PERP',note:'window elapsed · <b>standard perp rules</b>',cls:''},
-  imminent: {tone:'red',  label:'Minute 16 · unprotected for',badge:'LIQUIDATION RISK',note:'past liquidation price with no shield · <b>liquidation pending</b>',cls:'tint alarm solid'},
+  protected:{tone:'green',label:'Protection window',badge:'PROTECTED',note:'shield active · <b>no forced close</b>',cls:''},
+  final:    {tone:'green',label:'Protection window',badge:'FINAL 60s',note:'shield drops at <b>00:00</b>',cls:'tint tick solid'},
+  rescue:   {tone:'amber',label:'Recover before',badge:'RESCUE',note:'past liq price · <b>shield is holding</b>',cls:'tint alarm solid'},
+  lastcall: {tone:'red',  label:'Recover before',badge:'LAST CHANCE',note:'still past liq price · <b>liquidated at 00:00</b>',cls:'tint alarm tick solid'},
+  rescued:  {tone:'green',label:'Protection window',badge:'RESCUED',note:'back above liq price · <b>saved by the shield</b>',cls:'solid'},
+  profit:   {tone:'green',label:'Protection window',badge:'BACK IN PROFIT',note:'shield held · <b>green again</b>',cls:'tint solid'},
+  standard: {tone:'neutral',label:'Minute 16 · unprotected',badge:'STANDARD PERP',note:'window over · <b>standard perp rules</b>',cls:''},
+  imminent: {tone:'red',  label:'Minute 16 · unprotected',badge:'LIQUIDATION RISK',note:'past liq price · <b>liquidation pending</b>',cls:'tint alarm solid'},
 };
 function viewOf(p,now){
   const remain=Number(p.updatedAt)+WINDOW-now, m=metrics(p,pxOf(p),MM), k=keyOf(p);
@@ -308,8 +316,8 @@ function renderHero(v){
   setSegs(Math.max(0,v.remain));
   if(m){
     const c=m.pnl>0.005?'pos':m.pnl<-0.005?'neg':'flat';
-    put('pnl','<span class="'+c+'">'+money(m.pnl,true)+'</span>');
-    put('pnlp','<span class="'+c+'">'+(m.pnlPct>=0?'+':'−')+Math.abs(m.pnlPct).toFixed(1)+'% of margin</span>');
+    put('pnl','<span class="'+c+'">'+(USD?money(m.pnl,true):pct(m.pnlPct))+'</span>');
+    put('pnlp','');
     put('entry',price(m.entry));put('mark',price(m.mark));put('liq',price(m.liq));
     put('bufK',m.under?'PAST LIQ BY '+Math.abs(m.distPct).toFixed(2)+'%':'LIQ IN '+m.distPct.toFixed(2)+'% MOVE');
     $('buf').style.width=m.buffer*100+'%';
@@ -321,23 +329,23 @@ function renderFlash(f){
   const liq=f.kind==='liquidated',up=f.pnl>=0;
   setHud(f.kind,liq?'red':up?'green':'neutral','tint solid bare');
   setHead(f.marketIndex,f.isLong,'');
-  put('label',liq?'Position liquidated':'Position closed · realised');
+  put('label',liq?'Position liquidated':'Position closed');
   put('badge',liq?'LIQUIDATED':up?'CLOSED IN PROFIT':'CLOSED');
-  const s=money(f.pnl,true);setTime(s,s.length>8);
+  const s=USD||f.pct==null?money(f.pnl,true):pct(f.pct);setTime(s,s.length>7);
   setSegs(0);
-  put('note',liq?'past liquidation price with no shield · <b>closed by the protocol</b>':'position closed · <b>'+(up?'profit':'loss')+' locked in</b>');
+  put('note',liq?'no shield left · <b>closed by the protocol</b>':'<b>'+(up?'profit':'loss')+' locked in</b>'+(USD||f.pct==null?'':' · % of margin'));
 }
 function renderIdle(msg,badge){
   setHud('idle','neutral','bare');setHead(null,null,'');
   put('label','Protection window');put('badge',badge||'STANDBY');setTime('15:00');setSegs(WINDOW);
-  put('note',msg||'no open position · <b>awaiting entry</b>');
+  put('note',msg||'no position · <b>awaiting entry</b>');
 }
 function renderStrip(others,now){
   put('strip',others.map(p=>{const v=viewOf(p,now),m=v.m;
-    const tag={rescue:'RESCUE ',lastcall:'RESCUE ',imminent:'RISK '}[v.phase]||'';
-    const q=m?'<span class="q '+(m.pnl>=0?'pos':'neg')+'">'+money(m.pnl,true)+'</span>':'<span class="q flat">&mdash;</span>';
+    
+    const q=m?'<span class="q '+(m.pnl>=0?'pos':'neg')+'">'+(USD?money(m.pnl,true):pct(m.pnlPct))+'</span>':'<span class="q flat">&mdash;</span>';
     return '<div class="row" data-tone="'+v.def.tone+'"><span class="s">'+esc(symOf(p.marketIndex))+'</span><span class="d '+(p.isLong?'pos':'neg')+'">'+(p.isLong?'LONG':'SHORT')+
-      '</span><span class="x">'+(Number(p.leverage)/1e4).toFixed(0)+'x</span><span class="m"><u style="width:'+Math.max(0,Math.min(1,v.remain/WINDOW))*100+'%"></u></span><span class="t">'+tag+v.clock+'</span>'+q+'</div>';
+      '</span><span class="x">'+(Number(p.leverage)/1e4).toFixed(0)+'x</span><span class="m"><u style="width:'+Math.max(0,Math.min(1,v.remain/WINDOW))*100+'%"></u></span><span class="t">'+v.clock+'</span>'+q+'</div>';
   }).join(''));
 }
 function render(){
@@ -367,8 +375,8 @@ const DEMOS={
   lastcall:  t=>({open:[demoPos(2,false,12000,100,3312,861,t)],move:{2:.0079}}),
   standard:  t=>({open:[demoPos(1,true,25000,50,96400,1092,t)],move:{1:.0102}}),
   imminent:  t=>({open:[demoPos(2,false,12000,100,3312,903,t)],move:{2:.0084}}),
-  liquidated:t=>({open:[],flash:{kind:'liquidated',marketIndex:'2',isLong:false,pnl:-118.42}}),
-  closed:    t=>({open:[],flash:{kind:'closed',marketIndex:'1',isLong:true,pnl:1284.5}}),
+  liquidated:t=>({open:[],flash:{kind:'liquidated',marketIndex:'2',isLong:false,pnl:-118.42,pct:-98.7}}),
+  closed:    t=>({open:[],flash:{kind:'closed',marketIndex:'1',isLong:true,pnl:1284.5,pct:256.9}}),
   multi:     t=>({open:[demoPos(5,true,8000,40,187.4,95,t),demoPos(1,true,25000,50,96400,512,t),demoPos(2,false,12000,20,3312,1310,t),demoPos(12,true,900,75,3.304,640,t)],move:{5:.0031,1:-.0171,2:-.004,12:-.0041}}),
 };
 function runDemo(){
