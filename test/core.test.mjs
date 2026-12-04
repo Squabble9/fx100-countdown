@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const src=html.match(/\/\/ <core>([\s\S]*?)\/\/ <\/core>/)?.[1];
 assert.ok(src,'index.html must contain a // <core> … // </core> block');
-const C=new Function(src+';return {DEFAULT_RATIO,extPrice,calibrate,liveMark,wasRescued,pct,WINDOW,fmt,fmtUp,money,keyOf,maintRate,metrics,phaseOf,pickHero,classifyEvents,clockOffset,validAddress,buildQuery};')();
+const C=new Function(src+';return {pct,WINDOW,fmt,fmtUp,money,keyOf,maintRate,metrics,phaseOf,pickHero,classifyEvents,clockOffset,validAddress,buildQuery};')();
 
 // Real position from Base Sepolia: NEAR long, $100 at 50x, opened 1796380140, liquidated 1796381044 (904s later).
 const NEAR={marketIndex:'12',isLong:true,sizeInUsd:'100000000000000000000000000000000',sizeInTokens:'30268568292830000000',
@@ -98,39 +98,6 @@ test('classifyEvents: on first load old history is silent, a just-happened event
   const ev=[{id:'n',orderType:'5',marketIndex:'12',isLong:true,pnlUsd:'-1',timestamp:995},{id:'o',orderType:'2',marketIndex:'1',isLong:true,pnlUsd:'1',timestamp:100}];
   const seen=new Set();const out=C.classifyEvents(ev,new Set(),seen,1000,true);
   assert.deepEqual(out.map(e=>e.id),['n']);assert.ok(seen.has('o'));
-});
-test('extPrice: plain names and 1000x "k" listings',()=>{
-  assert.equal(C.extPrice({NEAR:3.26,kPEPE:0.012},'NEAR'),3.26);
-  assert.equal(C.extPrice({kBONK:0.02},'BONK'),0.00002);
-  assert.equal(C.extPrice({NEAR:3.26},'ZZZ'),null);assert.equal(C.extPrice(null,'NEAR'),null);
-});
-test('calibrate: learns the FX100/external ratio from a fresh FX100 print, ignores nonsense',()=>{
-  assert.ok(Math.abs(C.DEFAULT_RATIO-0.9982)<1e-9);
-  assert.ok(Math.abs(C.calibrate(undefined,3.2541,3.26)-3.2541/3.26)<1e-12);    // first observation is taken as is
-  const r=C.calibrate(0.9982,3.2541,3.26);assert.ok(r>0.9981&&r<0.9983);          // later ones are smoothed
-  assert.equal(C.calibrate(0.9982,1.70,3.26),0.9982);                            // stale print, 48% off: rejected
-  assert.equal(C.calibrate(0.9982,3.25,0),0.9982);
-});
-test('liveMark: external price scaled to FX100 level, as raw oracle units',()=>{
-  assert.deepEqual(C.liveMark(3.26,0.9982),{min:'3254132000000',max:'3254132000000'});
-  assert.deepEqual(C.liveMark(3.26,undefined),C.liveMark(3.26,C.DEFAULT_RATIO));
-  assert.equal(C.liveMark(null,1),null);
-});
-test('live price turns a stale "protected" into "rescue" (the NEAR bug)',()=>{
-  const stale=C.metrics(NEAR,px('3303757185766'));                       // subgraph: last trade = own entry
-  assert.equal(C.phaseOf(600,stale,false),'protected');
-  const live=C.metrics(NEAR,C.liveMark(3.2700,0.9982));                  // market really is 1.2% lower
-  assert.equal(live.under,true);assert.equal(C.phaseOf(600,live,false),'rescue');
-});
-test('wasRescued: price history since the window started crossed the liquidation price',()=>{
-  const t=1796380140000,c=(i,l,h)=>({t:t+i*60000,l:String(l),h:String(h)});
-  const liq=3.2724; // long
-  assert.equal(C.wasRescued(true,liq,[c(0,3.30,3.31),c(1,3.275,3.30),c(2,3.29,3.31)],0.9982,t),true);   // 3.275*0.9982 = 3.2691
-  assert.equal(C.wasRescued(true,liq,[c(0,3.30,3.31),c(1,3.285,3.30)],0.9982,t),false);
-  assert.equal(C.wasRescued(true,liq,[c(-1,3.10,3.31),c(0,3.30,3.31)],0.9982,t),false);                  // dip before the window does not count
-  assert.equal(C.wasRescued(false,3.34,[c(0,3.30,3.35)],0.9982,t),true);                                // short: high crosses
-  assert.equal(C.wasRescued(false,3.34,[c(0,3.30,3.34)],0.9982,t),false);
-  assert.equal(C.wasRescued(true,liq,[],0.9982,t),false);
 });
 test('clockOffset: trusts the local clock unless it is clearly wrong',()=>{
   assert.equal(C.clockOffset(-3),0);        // normal indexing lag
