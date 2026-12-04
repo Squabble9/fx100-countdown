@@ -127,7 +127,7 @@ const MARKETS={"21":"AAVE","11":"AERO","18":"ARB","1":"BTC","23":"BNB","25":"ADA
 // A position's protection window is stored on-chain as graceStart/graceEnd. It is set once, when the position is first
 // created (IncreaseOrderUtils.processOrder), to now + LIQUIDATION_GRACE_PERIOD_BASE(market) * tierMultiplier. Later
 // increases do NOT move it. LiquidationUtils refuses to liquidate while graceEnd > block.timestamp.
-const CHAIN={sepolia:{rpc:'https://sepolia.base.org',store:'0x606D72Ab0C0fDcce607d04B1645CE2D528B88014',oracle:'0x83719dDb9d810B87cC9cB17A29d937dF0761497d'}};
+const CHAIN={sepolia:{chainId:84532,api:'https://testnet.fx100.club/api',rpc:'https://sepolia.base.org',store:'0x606D72Ab0C0fDcce607d04B1645CE2D528B88014',oracle:'0x83719dDb9d810B87cC9cB17A29d937dF0761497d'}};
 const keccak=(()=>{const RC=[1n,0x8082n,0x800000000000808an,0x8000000080008000n,0x808bn,0x80000001n,0x8000000080008081n,0x8000000000008009n,0x8an,0x88n,0x80008009n,0x8000000an,0x8000808bn,0x800000000000008bn,0x8000000000008089n,0x8000000000008003n,0x8000000000008002n,0x8000000000000080n,0x800an,0x800000008000000an,0x8000000080008081n,0x8000000000008080n,0x80000001n,0x8000000080008008n];
   const ROT=[0,1,62,28,27,36,44,6,55,20,3,10,43,25,39,41,45,15,21,8,18,2,61,56,14],M=(1n<<64n)-1n,rol=(x,n)=>n?((x<<BigInt(n))|(x>>BigInt(64-n)))&M:x;
   return bytes=>{const rate=136,p=new Uint8Array(Math.ceil((bytes.length+1)/rate)*rate);p.set(bytes);p[bytes.length]^=1;p[p.length-1]^=0x80;const s=Array(25).fill(0n);
@@ -166,6 +166,19 @@ function readChain(calls,results){
   for(const k in grace)if(grace[k].start==null||grace[k].end==null)delete grace[k];
   for(const k in cfg)if(cfg[k].mcf==null||cfg[k].fee==null)delete cfg[k];
   return {grace,cfg,px};
+}
+// ---- FX100 price API (the one the dApp itself polls): live bid/ask per token, and 1m candles ----
+function readTickers(list){
+  const out={};if(!Array.isArray(list))return out;
+  for(const t of list){const lo=Number(t.minPrice),hi=Number(t.maxPrice);if(!(lo>0)||!(hi>0)||!t.tokenSymbol)continue;
+    out[t.tokenSymbol]={min:String(Math.round(lo*1e12)),max:String(Math.round(hi*1e12)),ts:Math.floor(Number(t.updatedAt)/1000)};}
+  return out;
+}
+const candlesUrl=(api,chainId,sym,from,to)=>api+'/prices/candles?chainId='+chainId+'&tokenSymbol='+sym+'&period=1m&limit=5&from='+from+'&to='+to;
+// candles: [[time, open, high, low, close], …]. True if price went past liq inside [from, to] (whole minutes only).
+function wasRescued(isLong,liq,candles,from,to){
+  if(!(liq>0)||!Array.isArray(candles))return false;
+  return candles.some(c=>c[0]>=from&&c[0]<=to&&(isLong?Number(c[3])<=liq:Number(c[2])>=liq));
 }
 const fmtAge=s=>s<90?Math.max(0,Math.round(s))+'s':s<5400?Math.round(s/60)+'m':Math.round(s/3600)+'h';
 const num30=v=>Number(BigInt(v)/10n**18n)/1e12;            // 1e30 fixed-point USD -> number
@@ -256,7 +269,7 @@ const MARKET=Q.get('market');                  // e.g. BTC — only ever show th
 const USD=Q.get('pnl')==='usd';                // show PnL in dollars instead of % of margin
 const DETAIL=Q.get('detail')==='1';            // extra row: entry, mark, est. liquidation price
 const DEMO=Q.has('demo')?(Q.get('demo')||'all'):null;
-const NETCFG=CHAIN[NET];const RPC=Q.get('rpc')||NETCFG?.rpc;
+const NETCFG=CHAIN[NET];const API=Q.get('api')||NETCFG?.api;const RPC=Q.get('rpc')||NETCFG?.rpc;
 const STALE=60;                                 // seconds after which FX100's last oracle print is called out as old
 const SUBGRAPH=Q.get('subgraph')||{sepolia:'https://api.goldsky.com/api/public/project_cmgz5g9sl0065xhp2aqd9c6sv/subgraphs/synthetics-stats/v0.3.3/gn'}[NET];
 document.documentElement.dataset.theme=Q.get('theme')==='light'?'light':'dark';
@@ -265,15 +278,36 @@ if(Q.get('strip')==='0')document.getElementById('strip').hidden=true;
 
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const state={grace:{},cfg:{},px:{},chainAt:0,coll:{},open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,rescued:{},error:null};
+const state={tick:{},checked:{},grace:{},cfg:{},px:{},chainAt:0,coll:{},open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,rescued:{},error:null};
 const STORE='fx100cd:'+ADDRESS;
 try{state.rescued=JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(e){}
 const saveRescued=()=>{try{localStorage.setItem(STORE,JSON.stringify(state.rescued))}catch(e){}};
 let demoNow=null;
 const nowSec=()=>demoNow??(Date.now()/1000+clockOffset(state.sample));
-// FX100's own last oracle print for the market (on-chain, with its timestamp); the subgraph copy only as a fallback
-const pxOf=p=>state.px[p.marketIndex]||state.prices[state.tokenOf[p.marketIndex]];
-const pxAge=(p,now)=>state.px[p.marketIndex]?now-state.px[p.marketIndex].ts:null;
+// Price for a position, FX100 sources only, freshest first: FX100's price API (what the dApp shows), then the last
+// oracle print stored on-chain, then the subgraph's copy of it. The last two only move when an order executes.
+const srcOf=p=>{const a=state.tick[MARKETS[p.marketIndex]],b=state.px[p.marketIndex];return a&&(!b||a.ts>=b.ts)?a:b||a};
+const pxOf=p=>srcOf(p)||state.prices[state.tokenOf[p.marketIndex]];
+const pxAge=(p,now)=>srcOf(p)?now-srcOf(p).ts:null;
+async function getJson(url){
+  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),6000);
+  try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json();}
+  finally{clearTimeout(timer)}
+}
+async function fetchTickers(){
+  if(!API||!NETCFG)return;
+  try{const m=readTickers(await getJson(API+'/prices/tickers?chainId='+NETCFG.chainId));if(Object.keys(m).length)state.tick=m;}
+  catch(e){console.warn('[fx100-countdown] FX100 price API failed:',e.message||e);}
+}
+// Was this position already past its liquidation price earlier in its window, before the overlay was looking? (FX100 candles)
+async function backfillRescue(p,now){
+  const k=keyOf(p),g=state.grace[k],sym=MARKETS[p.marketIndex],m=metrics(p,pxOf(p),state.cfg[p.marketIndex]);
+  if(!API||!NETCFG||!g||!sym||!m||m.liq==null||state.rescued[k]||state.checked[k]===g.start||now>=g.end)return;
+  state.checked[k]=g.start;
+  try{const j=await getJson(candlesUrl(API,NETCFG.chainId,sym,g.start,Math.min(Math.floor(now),g.end)));
+    if(wasRescued(p.isLong,m.liq,j&&j.candles,g.start,g.end)){state.rescued[k]=1;saveRescued();}}
+  catch(e){delete state.checked[k];}
+}
 async function fetchChain(){
   if(!state.open.length||!RPC||!NETCFG)return;
   const calls=chainCalls(ADDRESS,state.open,state.cfg,state.tokenOf,NETCFG);
@@ -312,13 +346,17 @@ function ingest(d){
   const big=news.find(e=>e.kind==='liquidated')||news.find(e=>e.kind==='closed');
   if(big)state.flash={...big,until:Date.now()+(big.kind==='liquidated'?14000:9000),fresh:true};
   for(const e of news)if(e.kind==='partial')state.toast={key:e.key,until:Date.now()+7000,html:'partial close · <b>window unchanged</b>'};
-  for(const k in state.grace)if(!keys.has(k))delete state.grace[k];   // closed: a re-open gets a brand new window
+  for(const k in state.grace)if(!keys.has(k)){delete state.grace[k];delete state.checked[k];}   // closed: a re-open gets a brand new window
   let dirty=false;for(const k in state.rescued)if(!keys.has(k)){delete state.rescued[k];dirty=true}
   if(dirty)saveRescued();
   state.open=open;state.first=false;state.lastOk=Date.now();state.error=null;
 }
 async function poll(){
-  try{ingest(await gql(buildQuery(ADDRESS,!Object.keys(state.tokenOf).length)));await fetchChain();}
+  try{
+    const [d]=await Promise.all([gql(buildQuery(ADDRESS,!Object.keys(state.tokenOf).length)),fetchTickers()]);
+    ingest(d);await fetchChain();
+    const now=nowSec();for(const p of state.open)backfillRescue(p,now);
+  }
   catch(e){state.error=e;console.warn('[fx100-countdown] poll failed:',e.message||e);}
   render();
   setTimeout(poll,3000);
@@ -390,8 +428,8 @@ function renderHero(v){
     $('buf').style.width=m.buffer*100+'%';
   }else{put('pnl','&mdash;');put('pnlp','');put('entry','&mdash;');put('mark','&mdash;');put('liq','&mdash;');put('bufK','MARGIN BUFFER');$('buf').style.width='0%';}
   const t=state.toast&&state.toast.key===v.k&&Date.now()<state.toast.until?state.toast.html:null;
-  // FX100 only records a price when an order executes in that market: say so instead of presenting an old mark as live
-  const old=v.age!=null&&v.age>STALE&&v.phase!=='sync'?'last FX100 price is <b>'+fmtAge(v.age)+' old</b> · no trade on '+esc(symOf(p.marketIndex))+' since':null;
+  // if FX100's price API is unreachable the fallback is the last on-chain print: say how old it is instead of presenting it as live
+  const old=v.age!=null&&v.age>STALE&&v.phase!=='sync'?'FX100 price feed delayed · <b>'+fmtAge(v.age)+' old</b>':null;
   put('note',t||old||def.note);
 }
 function renderFlash(f){
