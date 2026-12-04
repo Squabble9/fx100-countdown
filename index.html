@@ -121,12 +121,53 @@
 <script>
 // Pure logic, no DOM. Covered by test/core.test.mjs (run: node --test)
 // <core>
-const WINDOW=900; // 15-minute liquidation protection, restarted by every position update
+const WINDOW=900; // nominal window, used only for the idle screen; the real one is read per position from the chain
 const MARKETS={"21":"AAVE","11":"AERO","18":"ARB","1":"BTC","23":"BNB","25":"ADA","15":"TIA","9":"LINK","26":"DOGE","14":"ENA","2":"ETH","4":"HYPE","24":"XMR","12":"NEAR","16":"ONDO","22":"PUMP","5":"SOL","13":"XLM","10":"SUI","20":"TON","8":"VVV","6":"WLD","17":"XRP","7":"ZEC"};
-// Maintenance margin is not published; these are fitted to 4,000 real testnet liquidations
-// (margin left as % of size when the keeper fired): majors ~0.5%, everything else ~1.05%. Override with ?mm=<percent>.
-const MAJORS=new Set(['1','2','5','7','9','17','18','23','26']);
-const maintRate=(marketIndex,override)=>override>0?override:(MAJORS.has(String(marketIndex))?0.005:0.0105);
+// ---- FX100 on-chain data (contracts verified on Blockscout; addresses from the OrderHandler constructor) ----
+// A position's protection window is stored on-chain as graceStart/graceEnd. It is set once, when the position is first
+// created (IncreaseOrderUtils.processOrder), to now + LIQUIDATION_GRACE_PERIOD_BASE(market) * tierMultiplier. Later
+// increases do NOT move it. LiquidationUtils refuses to liquidate while graceEnd > block.timestamp.
+const CHAIN={sepolia:{rpc:'https://sepolia.base.org',store:'0x606D72Ab0C0fDcce607d04B1645CE2D528B88014',oracle:'0x83719dDb9d810B87cC9cB17A29d937dF0761497d'}};
+const keccak=(()=>{const RC=[1n,0x8082n,0x800000000000808an,0x8000000080008000n,0x808bn,0x80000001n,0x8000000080008081n,0x8000000000008009n,0x8an,0x88n,0x80008009n,0x8000000an,0x8000808bn,0x800000000000008bn,0x8000000000008089n,0x8000000000008003n,0x8000000000008002n,0x8000000000000080n,0x800an,0x800000008000000an,0x8000000080008081n,0x8000000000008080n,0x80000001n,0x8000000080008008n];
+  const ROT=[0,1,62,28,27,36,44,6,55,20,3,10,43,25,39,41,45,15,21,8,18,2,61,56,14],M=(1n<<64n)-1n,rol=(x,n)=>n?((x<<BigInt(n))|(x>>BigInt(64-n)))&M:x;
+  return bytes=>{const rate=136,p=new Uint8Array(Math.ceil((bytes.length+1)/rate)*rate);p.set(bytes);p[bytes.length]^=1;p[p.length-1]^=0x80;const s=Array(25).fill(0n);
+    for(let o=0;o<p.length;o+=rate){for(let i=0;i<17;i++){let v=0n;for(let j=7;j>=0;j--)v=(v<<8n)|BigInt(p[o+i*8+j]);s[i]^=v}
+      for(let r=0;r<24;r++){const C=[0,1,2,3,4].map(x=>s[x]^s[x+5]^s[x+10]^s[x+15]^s[x+20]);for(let x=0;x<5;x++){const d=C[(x+4)%5]^rol(C[(x+1)%5],1);for(let y=0;y<25;y+=5)s[x+y]^=d}
+        const B=Array(25);for(let x=0;x<5;x++)for(let y=0;y<5;y++)B[y+5*((2*x+3*y)%5)]=rol(s[x+5*y],ROT[x+5*y]);
+        for(let x=0;x<5;x++)for(let y=0;y<5;y++)s[x+5*y]=B[x+5*y]^(~B[(x+1)%5+5*y]&M&B[(x+2)%5+5*y]);s[0]^=RC[r]}}
+    let h='';for(let i=0;i<4;i++)for(let j=0;j<8;j++)h+=Number((s[i]>>BigInt(8*j))&0xffn).toString(16).padStart(2,'0');return '0x'+h}})();
+const unhex=h=>Uint8Array.from((h.replace(/^0x/,'').match(/../g)||[]).map(b=>parseInt(b,16)));
+const word=v=>typeof v==='boolean'?(v?'1':'0').padStart(64,'0'):typeof v==='string'&&v.startsWith('0x')?v.slice(2).toLowerCase().padStart(64,'0'):BigInt(v).toString(16).padStart(64,'0');
+const kwords=(...a)=>keccak(unhex(a.map(word).join('')));                       // keccak256(abi.encode(<static args>))
+const kstr=s=>keccak(unhex(word(32)+word(s.length)+[...s].map(c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('').padEnd(Math.ceil(s.length/32)*64,'0')));  // keccak256(abi.encode(string))
+const sel=sig=>keccak(Uint8Array.from([...sig].map(c=>c.charCodeAt(0)))).slice(0,10);
+const posKey=(account,marketIndex,isLong)=>kwords(account,marketIndex,isLong);    // Position.getPositionKey
+const storeKey=(positionKey,field)=>kwords(positionKey,kstr(field));              // FX100Keys.getKey(key, FIELD)
+const GET_UINT=sel('getUint(bytes32)'),LAST_PRICE=sel('latestRecordedPrices(address)');
+const K_MCF=kstr('MIN_COLLATERAL_FACTOR_FOR_LIQUIDATION'),K_FEE=kstr('POSITION_FEE_FACTOR');
+// eth_calls for one poll: grace window per open position, liquidation config per market (cached), last oracle print per market
+function chainCalls(account,open,cfgHave,tokenOf,c){
+  const out=[],seen=new Set();
+  for(const p of open){const k=keyOf(p),pk=posKey(account,p.marketIndex,p.isLong);
+    out.push({tag:'gs:'+k,to:c.store,data:GET_UINT+storeKey(pk,'GRACE_START').slice(2)},{tag:'ge:'+k,to:c.store,data:GET_UINT+storeKey(pk,'GRACE_END').slice(2)});}
+  for(const p of open){const mi=p.marketIndex;if(seen.has(mi))continue;seen.add(mi);
+    if(!cfgHave[mi])out.push({tag:'mcf:'+mi,to:c.store,data:GET_UINT+kwords(K_MCF,mi).slice(2)},{tag:'fee:'+mi,to:c.store,data:GET_UINT+kwords(K_FEE,mi,false).slice(2)});
+    if(tokenOf[mi])out.push({tag:'px:'+mi,to:c.oracle,data:LAST_PRICE+word(tokenOf[mi])});}
+  return out;
+}
+function readChain(calls,results){
+  const grace={},cfg={},px={},W=(r,i)=>BigInt('0x'+r.slice(2+64*i,66+64*i));
+  calls.forEach((c,i)=>{const r=results[i];if(typeof r!=='string'||r.length<66)return;const [kind,...rest]=c.tag.split(':'),id=rest.join(':');
+    if(kind==='gs')(grace[id]??={}).start=Number(W(r,0));
+    else if(kind==='ge')(grace[id]??={}).end=Number(W(r,0));
+    else if(kind==='mcf')(cfg[id]??={}).mcf=Number(W(r,0))/1e30;            // FLOAT_PRECISION
+    else if(kind==='fee')(cfg[id]??={}).fee=Number(W(r,0))/1e30;
+    else if(kind==='px'&&r.length>=194&&W(r,1)>0n)px[id]={min:String(W(r,1)),max:String(W(r,2)),ts:Number(W(r,0))};});
+  for(const k in grace)if(grace[k].start==null||grace[k].end==null)delete grace[k];
+  for(const k in cfg)if(cfg[k].mcf==null||cfg[k].fee==null)delete cfg[k];
+  return {grace,cfg,px};
+}
+const fmtAge=s=>s<90?Math.max(0,Math.round(s))+'s':s<5400?Math.round(s/60)+'m':Math.round(s/3600)+'h';
 const num30=v=>Number(BigInt(v)/10n**18n)/1e12;            // 1e30 fixed-point USD -> number
 const pad=n=>String(n).padStart(2,'0');
 const fmt=s=>{s=Math.max(0,Math.ceil(s));return pad(Math.floor(s/60))+':'+pad(s%60)};
@@ -139,7 +180,10 @@ const keyOf=p=>p.marketIndex+':'+(p.isLong?'L':'S');
 const validAddress=a=>/^0x[0-9a-f]{40}$/i.test(a||'');
 
 // Live numbers for one position. px = {min,max} raw oracle price of the index token. Returns null until a price is known.
-function metrics(p,px,mmOverride){
+// cfg = {mcf,fee} from the DataStore. The liquidation test mirrors PositionUtils.isPositionLiquidatable:
+//   remaining = collateral + pnl - closing position fee (liquidation fee excluded);  liquidatable if remaining <= 0 or < mcf * size.
+// Accrued funding (tiny over a 15-minute window) and the dynamic close spread are not modelled.
+function metrics(p,px,cfg){
   if(!px)return null;
   const tokens=BigInt(p.sizeInTokens||0),size=num30(p.sizeInUsd);
   if(tokens<=0n||!(size>0))return null;
@@ -148,11 +192,13 @@ function metrics(p,px,mmOverride){
   const pnl=p.isLong?value-size:size-value;
   const coll=Number(p.collateralAmount)/1e6*(Number(p.collateralTokenPriceMin||1e24)/1e24);
   const entry=Number(BigInt(p.sizeInUsd)*10n**6n/tokens)/1e18, mark=Number(raw)/1e12;
-  const threshold=maintRate(p.marketIndex,mmOverride)*size, remaining=coll+pnl;
-  const liq=entry*(p.isLong?size+threshold-coll:size-threshold+coll)/size;
+  const base={size,coll,pnl,pnlPct:coll>0?pnl/coll*100:0,entry,mark};
+  if(!cfg)return {...base,liq:null,threshold:null,remaining:null,under:false,distPct:null,buffer:0};
+  const threshold=cfg.mcf*size, fee=cfg.fee*size, remaining=coll+pnl-fee, start=coll-fee;
+  const liq=entry*(p.isLong?size+threshold+fee-coll:size-threshold-fee+coll)/size;
   const distPct=(p.isLong?mark-liq:liq-mark)/mark*100;
-  const buffer=coll>threshold?Math.max(0,Math.min(1,(remaining-threshold)/(coll-threshold))):0;
-  return {size,coll,pnl,pnlPct:coll>0?pnl/coll*100:0,entry,mark,liq,threshold,remaining,under:remaining<=threshold,distPct,buffer};
+  const buffer=start>threshold?Math.max(0,Math.min(1,(remaining-threshold)/(start-threshold))):0;
+  return {...base,liq,threshold,remaining,under:remaining<=0||remaining<threshold,distPct,buffer};
 }
 
 // The situation a position is in. remain = seconds of protection left, m = metrics() or null, rescued = it was past liq price earlier.
@@ -173,7 +219,7 @@ function pickHero(open,mode,market,now){
   const byRecent=[...list].sort((a,b)=>b.updatedAt-a.updatedAt);
   const pin=/^pin(\d+)$/.exec(mode||'');
   if(pin)return byRecent[(parseInt(pin[1])||1)-1]||null;
-  if(mode==='soonest'){const live=byRecent.filter(p=>Number(p.updatedAt)+WINDOW>now);if(live.length)return live[live.length-1];}
+  if(mode==='soonest'){const live=byRecent.filter(p=>p.graceEnd>now).sort((a,b)=>b.graceEnd-a.graceEnd);if(live.length)return live[live.length-1];}
   return byRecent[0];
 }
 
@@ -207,10 +253,11 @@ const ADDRESS=(Q.get('address')||'').toLowerCase();
 const NET=Q.get('net')||'sepolia';
 const MODE=Q.get('mode')||'latest';            // latest | soonest | pin<N>
 const MARKET=Q.get('market');                  // e.g. BTC — only ever show this market as the hero
-const MM=parseFloat(Q.get('mm'))/100||0;       // maintenance margin override, in percent of size
 const USD=Q.get('pnl')==='usd';                // show PnL in dollars instead of % of margin
 const DETAIL=Q.get('detail')==='1';            // extra row: entry, mark, est. liquidation price
 const DEMO=Q.has('demo')?(Q.get('demo')||'all'):null;
+const NETCFG=CHAIN[NET];const RPC=Q.get('rpc')||NETCFG?.rpc;
+const STALE=60;                                 // seconds after which FX100's last oracle print is called out as old
 const SUBGRAPH=Q.get('subgraph')||{sepolia:'https://api.goldsky.com/api/public/project_cmgz5g9sl0065xhp2aqd9c6sv/subgraphs/synthetics-stats/v0.3.3/gn'}[NET];
 document.documentElement.dataset.theme=Q.get('theme')==='light'?'light':'dark';
 if(parseFloat(Q.get('scale'))>0)document.body.style.zoom=parseFloat(Q.get('scale'));
@@ -218,13 +265,31 @@ if(Q.get('strip')==='0')document.getElementById('strip').hidden=true;
 
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const state={coll:{},open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,prevUpd:{},rescued:{},error:null};
+const state={grace:{},cfg:{},px:{},chainAt:0,coll:{},open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,rescued:{},error:null};
 const STORE='fx100cd:'+ADDRESS;
 try{state.rescued=JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(e){}
 const saveRescued=()=>{try{localStorage.setItem(STORE,JSON.stringify(state.rescued))}catch(e){}};
 let demoNow=null;
 const nowSec=()=>demoNow??(Date.now()/1000+clockOffset(state.sample));
-const pxOf=p=>state.prices[state.tokenOf[p.marketIndex]];
+// FX100's own last oracle print for the market (on-chain, with its timestamp); the subgraph copy only as a fallback
+const pxOf=p=>state.px[p.marketIndex]||state.prices[state.tokenOf[p.marketIndex]];
+const pxAge=(p,now)=>state.px[p.marketIndex]?now-state.px[p.marketIndex].ts:null;
+async function fetchChain(){
+  if(!state.open.length||!RPC||!NETCFG)return;
+  const calls=chainCalls(ADDRESS,state.open,state.cfg,state.tokenOf,NETCFG);
+  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),8000);
+  try{
+    const r=await fetch(RPC,{method:'POST',headers:{'Content-Type':'application/json'},signal:ac.signal,
+      body:JSON.stringify(calls.map((c,i)=>({jsonrpc:'2.0',id:i,method:'eth_call',params:[{to:c.to,data:c.data},'latest']})))});
+    const j=await r.json();if(!Array.isArray(j))throw new Error(j?.error?.message||'bad RPC response');
+    const res=[];for(const x of j)res[x.id]=x.result;
+    const got=readChain(calls,res);
+    Object.assign(state.cfg,got.cfg);Object.assign(state.px,got.px);
+    for(const k in got.grace)if(got.grace[k].end>0)state.grace[k]=got.grace[k];
+    if(Object.keys(got.grace).length)state.chainAt=Date.now();
+  }catch(e){console.warn('[fx100-countdown] chain read failed:',e.message||e);}
+  finally{clearTimeout(timer)}
+}
 const symOf=mi=>MARKETS[mi]||('MKT '+mi);
 
 async function gql(query){
@@ -246,16 +311,14 @@ function ingest(d){
   state.coll=Object.fromEntries(open.map(p=>[keyOf(p),Number(p.collateralAmount)/1e6*(Number(p.collateralTokenPriceMin||1e24)/1e24)]));
   const big=news.find(e=>e.kind==='liquidated')||news.find(e=>e.kind==='closed');
   if(big)state.flash={...big,until:Date.now()+(big.kind==='liquidated'?14000:9000),fresh:true};
-  for(const e of news)if(e.kind==='partial')state.toast={key:e.key,until:Date.now()+7000,html:'partial close · <b>window restarted</b>'};
-  for(const p of open){const k=keyOf(p),prev=state.prevUpd[k];
-    if(prev&&p.updatedAt>prev&&!news.some(e=>e.key===k))state.toast={key:k,until:Date.now()+7000,html:'position updated · <b>window restarted</b>'};}
-  state.prevUpd=Object.fromEntries(open.map(p=>[keyOf(p),p.updatedAt]));
+  for(const e of news)if(e.kind==='partial')state.toast={key:e.key,until:Date.now()+7000,html:'partial close · <b>window unchanged</b>'};
+  for(const k in state.grace)if(!keys.has(k))delete state.grace[k];   // closed: a re-open gets a brand new window
   let dirty=false;for(const k in state.rescued)if(!keys.has(k)){delete state.rescued[k];dirty=true}
   if(dirty)saveRescued();
   state.open=open;state.first=false;state.lastOk=Date.now();state.error=null;
 }
 async function poll(){
-  try{ingest(await gql(buildQuery(ADDRESS,!Object.keys(state.tokenOf).length)));}
+  try{ingest(await gql(buildQuery(ADDRESS,!Object.keys(state.tokenOf).length)));await fetchChain();}
   catch(e){state.error=e;console.warn('[fx100-countdown] poll failed:',e.message||e);}
   render();
   setTimeout(poll,3000);
@@ -271,7 +334,7 @@ function setTime(str,small){
 }
 $('segs').innerHTML='<b><u></u></b>'.repeat(15);
 const SEG=[...document.querySelectorAll('#segs u')];
-const setSegs=remain=>SEG.forEach((u,i)=>{u.style.width=Math.max(0,Math.min(1,remain/60-i))*100+'%'});
+const setSegs=(remain,span)=>SEG.forEach((u,i)=>{u.style.width=Math.max(0,Math.min(1,remain/((span||WINDOW)/15)-i))*100+'%'});
 let lastPhase=null;
 function setHud(phase,tone,cls){
   const hud=$('hud');
@@ -291,6 +354,7 @@ function setHead(mi,isLong,lev){
   put('lev',lev?esc(lev)+'x':'');
 }
 const PHASES={
+  sync:     {tone:'neutral',label:'Protection window',badge:'SYNCING',note:'reading the position from the chain…',cls:''},
   protected:{tone:'green',label:'Protection window',badge:'PROTECTED',note:'shield active · <b>no forced close</b>',cls:''},
   final:    {tone:'green',label:'Protection window',badge:'FINAL 60s',note:'shield drops at <b>00:00</b>',cls:'tint tick solid'},
   rescue:   {tone:'amber',label:'Recover before',badge:'RESCUE',note:'past liq price · <b>shield is holding</b>',cls:'tint alarm solid'},
@@ -301,11 +365,14 @@ const PHASES={
   imminent: {tone:'red',  label:'Minute 16 · unprotected',badge:'LIQUIDATION RISK',note:'past liq price · <b>liquidation pending</b>',cls:'tint alarm solid'},
 };
 function viewOf(p,now){
-  const remain=Number(p.updatedAt)+WINDOW-now, m=metrics(p,pxOf(p),MM), k=keyOf(p);
+  const k=keyOf(p), g=state.grace[k], m=metrics(p,pxOf(p),state.cfg[p.marketIndex]), age=pxAge(p,now);
+  p.graceEnd=g?g.end:0;
+  if(!g)return {p,k,m,remain:0,span:WINDOW,phase:'sync',def:PHASES.sync,clock:'\u2013\u2013:\u2013\u2013',age};
+  const remain=g.end-now, span=Math.max(1,g.end-g.start);
   let phase=phaseOf(remain,m,!!state.rescued[k]);
   if(phase==='rescue'&&!state.rescued[k]){state.rescued[k]=1;saveRescued();}
   if(remain>0&&remain<=60)phase=phase==='rescue'?'lastcall':phase==='protected'?'final':phase;
-  return {p,k,m,remain,phase,def:PHASES[phase],clock:remain>0?fmt(remain):fmtUp(-remain)};
+  return {p,k,m,remain,span,phase,def:PHASES[phase],clock:remain>0?fmt(remain):fmtUp(-remain),age};
 }
 function renderHero(v){
   const {p,m,def}=v;
@@ -313,17 +380,19 @@ function renderHero(v){
   setHead(p.marketIndex,p.isLong,(Number(p.leverage)/1e4).toFixed(0));
   put('label',def.label);put('badge',def.badge);
   setTime(v.clock,v.clock.length>6);
-  setSegs(Math.max(0,v.remain));
+  setSegs(Math.max(0,v.remain),v.span);
   if(m){
     const c=m.pnl>0.005?'pos':m.pnl<-0.005?'neg':'flat';
     put('pnl','<span class="'+c+'">'+(USD?money(m.pnl,true):pct(m.pnlPct))+'</span>');
     put('pnlp','');
-    put('entry',price(m.entry));put('mark',price(m.mark));put('liq',price(m.liq));
-    put('bufK',m.under?'PAST LIQ BY '+Math.abs(m.distPct).toFixed(2)+'%':'LIQ IN '+m.distPct.toFixed(2)+'% MOVE');
+    put('entry',price(m.entry));put('mark',price(m.mark));put('liq',m.liq==null?'&mdash;':price(m.liq));
+    put('bufK',m.liq==null?'MARGIN BUFFER':m.under?'PAST LIQ BY '+Math.abs(m.distPct).toFixed(2)+'%':'LIQ IN '+m.distPct.toFixed(2)+'% MOVE');
     $('buf').style.width=m.buffer*100+'%';
   }else{put('pnl','&mdash;');put('pnlp','');put('entry','&mdash;');put('mark','&mdash;');put('liq','&mdash;');put('bufK','MARGIN BUFFER');$('buf').style.width='0%';}
   const t=state.toast&&state.toast.key===v.k&&Date.now()<state.toast.until?state.toast.html:null;
-  put('note',t||def.note);
+  // FX100 only records a price when an order executes in that market: say so instead of presenting an old mark as live
+  const old=v.age!=null&&v.age>STALE&&v.phase!=='sync'?'last FX100 price is <b>'+fmtAge(v.age)+' old</b> · no trade on '+esc(symOf(p.marketIndex))+' since':null;
+  put('note',t||old||def.note);
 }
 function renderFlash(f){
   const liq=f.kind==='liquidated',up=f.pnl>=0;
@@ -345,7 +414,7 @@ function renderStrip(others,now){
     
     const q=m?'<span class="q '+(m.pnl>=0?'pos':'neg')+'">'+(USD?money(m.pnl,true):pct(m.pnlPct))+'</span>':'<span class="q flat">&mdash;</span>';
     return '<div class="row" data-tone="'+v.def.tone+'"><span class="s">'+esc(symOf(p.marketIndex))+'</span><span class="d '+(p.isLong?'pos':'neg')+'">'+(p.isLong?'LONG':'SHORT')+
-      '</span><span class="x">'+(Number(p.leverage)/1e4).toFixed(0)+'x</span><span class="m"><u style="width:'+Math.max(0,Math.min(1,v.remain/WINDOW))*100+'%"></u></span><span class="t">'+v.clock+'</span>'+q+'</div>';
+      '</span><span class="x">'+(Number(p.leverage)/1e4).toFixed(0)+'x</span><span class="m"><u style="width:'+Math.max(0,Math.min(1,v.remain/v.span))*100+'%"></u></span><span class="t">'+v.clock+'</span>'+q+'</div>';
   }).join(''));
 }
 function render(){
@@ -363,7 +432,7 @@ function render(){
 // ---------- demo: ?demo cycles every situation with synthetic data, ?demo=<name> holds one ----------
 function demoPos(mi,isLong,size,lev,entry,age,t0){
   return {id:mi+isLong,marketIndex:String(mi),isLong,sizeInUsd:String(BigInt(size)*10n**30n),sizeInTokens:String(BigInt(Math.round(size/entry*1e9))*10n**9n),
-    collateralAmount:String(Math.round(size/lev*1e6)),collateralTokenPriceMin:'1'+'0'.repeat(24),leverage:String(lev*1e4),openedAt:t0-age,updatedAt:t0-age};
+    collateralAmount:String(Math.round(size/lev*1e6)),collateralTokenPriceMin:'1'+'0'.repeat(24),leverage:String(lev*1e4),openedAt:t0-age,updatedAt:t0-age};   // demo: window = 900s from open
 }
 const DEMOS={
   standby:   t=>({open:[]}),
@@ -383,7 +452,8 @@ function runDemo(){
   const names=DEMOS[DEMO]?[DEMO]:Object.keys(DEMOS);let i=-1,t0=0;
   const BASE={1:96400,2:3312,5:187.4,12:3.304};
   const next=()=>{i=(i+1)%names.length;t0=Date.now()/1000;const s=DEMOS[names[i]](t0);
-    state.open=s.open;state.rescued={};state.prices={};state.tokenOf={};
+    state.open=s.open;state.rescued={};state.prices={};state.tokenOf={};state.grace={};state.cfg={};state.px={};
+    for(const p of s.open){state.grace[keyOf(p)]={start:p.openedAt,end:p.openedAt+WINDOW};state.cfg[p.marketIndex]={mcf:['1','2','5'].includes(p.marketIndex)?0.005:0.01,fee:0.0005};}
     for(const p of s.open){state.tokenOf[p.marketIndex]='t'+p.marketIndex;const v=String(Math.round(BASE[p.marketIndex]*(1+(s.move?.[p.marketIndex]||0))*1e12));state.prices['t'+p.marketIndex]={min:v,max:v};
       if(s.rescued)state.rescued[keyOf(p)]=1;}
     state.flash=s.flash?{...s.flash,until:Date.now()+1e9}:null;render();};
