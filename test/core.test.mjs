@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const src=html.match(/\/\/ <core>([\s\S]*?)\/\/ <\/core>/)?.[1];
 assert.ok(src,'index.html must contain a // <core> … // </core> block');
-const C=new Function(src+';return {WINDOW,CHAIN_ID,fmt,fmtUp,fmtAge,pct,money,validAddress,keccak,kwords,kstr,sel,word,posKey,storeKey,readMarkets,discoveryCalls,emitterCall,readAddress,listCall,readKeys,FIELDS,positionCalls,readPositions,MULTICALL,mcEncode,mcDecode,decodeEventData,classifyLogs,netPnl,readTickers,candlesUrl,wasRescued,metrics,phaseOf,pickHero,clockOffset};')();
+const C=new Function(src+';return {WINDOW,CHAIN_ID,fmt,fmtUp,fmtAge,pct,money,validAddress,keccak,kwords,kstr,sel,word,posKey,storeKey,readMarkets,discoveryCalls,emitterCall,readAddress,listCall,readKeys,FIELDS,positionCalls,readPositions,MULTICALL,mcEncode,mcDecode,decodeEventData,classifyLogs,netPnl,readTickers,candlesUrl,wasRescued,metrics,phaseOf,flashKind,pickHero,clockOffset};')();
 const FX=JSON.parse(readFileSync(new URL('./fixtures.json',import.meta.url),'utf8'));   // real logs from Base Sepolia
 const w=v=>BigInt(v).toString(16).padStart(64,'0');
 
@@ -166,4 +166,11 @@ test('pickHero: latest, soonest expiry (real on-chain window), pin, market — a
 });
 test('clockOffset: trusts the local clock unless it is clearly wrong',()=>{
   assert.equal(C.clockOffset(-3),0);assert.equal(C.clockOffset(40),40);assert.equal(C.clockOffset(-120),-118);assert.equal(C.clockOffset(null),0);
+});
+
+test('flashKind: a close after a rescue is celebrated, in profit most of all',()=>{
+  assert.equal(C.flashKind('liquidated',-50,true),'liquidated');
+  assert.equal(C.flashKind('closed',12,true),'comeback');
+  assert.equal(C.flashKind('closed',-0.5,true),'survived');assert.equal(C.flashKind('closed',0,true),'survived');
+  assert.equal(C.flashKind('closed',12,false),'win');assert.equal(C.flashKind('closed',-3,false),'closed');
 });
