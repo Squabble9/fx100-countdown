@@ -121,13 +121,20 @@
 <script>
 // Pure logic, no DOM. Covered by test/core.test.mjs (run: node --test)
 // <core>
-const WINDOW=900; // nominal window, used only for the idle screen; the real one is read per position from the chain
-const MARKETS={"21":"AAVE","11":"AERO","18":"ARB","1":"BTC","23":"BNB","25":"ADA","15":"TIA","9":"LINK","26":"DOGE","14":"ENA","2":"ETH","4":"HYPE","24":"XMR","12":"NEAR","16":"ONDO","22":"PUMP","5":"SOL","13":"XLM","10":"SUI","20":"TON","8":"VVV","6":"WLD","17":"XRP","7":"ZEC"};
-// ---- FX100 on-chain data (contracts verified on Blockscout; addresses from the OrderHandler constructor) ----
-// A position's protection window is stored on-chain as graceStart/graceEnd. It is set once, when the position is first
-// created (IncreaseOrderUtils.processOrder), to now + LIQUIDATION_GRACE_PERIOD_BASE(market) * tierMultiplier. Later
-// increases do NOT move it. LiquidationUtils refuses to liquidate while graceEnd > block.timestamp.
-const CHAIN={sepolia:{chainId:84532,api:'https://testnet.fx100.club/api',rpc:'https://sepolia.base.org',store:'0x606D72Ab0C0fDcce607d04B1645CE2D528B88014',oracle:'0x83719dDb9d810B87cC9cB17A29d937dF0761497d'}};
+const WINDOW=900;        // nominal window, used only for the idle screen; the real one is read per position from the chain
+const CHAIN_ID=84532;    // Base Sepolia
+const num30=v=>Number(BigInt(v)/10n**18n)/1e12;            // 1e30 fixed-point USD -> number
+const pad=n=>String(n).padStart(2,'0');
+const fmt=s=>{s=Math.max(0,Math.ceil(s));return pad(Math.floor(s/60))+':'+pad(s%60)};
+const fmtUp=s=>{s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600);return '+'+(h?h+':':'')+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
+const fmtAge=s=>s<90?Math.max(0,Math.round(s))+'s':s<5400?Math.round(s/60)+'m':Math.round(s/3600)+'h';
+const pct=v=>{const a=Math.abs(v);return (v<0?'−':'+')+(a>=1000?a.toFixed(0):a.toFixed(1))+'%'};
+const money=(v,signed)=>{const a=Math.abs(v);const t=a.toLocaleString('en-US',a>=1000?{maximumFractionDigits:0}:{minimumFractionDigits:2,maximumFractionDigits:2});
+  return (v<0?'−':signed?'+':'')+'$'+t};
+const price=v=>'$'+v.toLocaleString('en-US',v>=1000?{maximumFractionDigits:1}:v>=1?{minimumFractionDigits:2,maximumFractionDigits:3}:{maximumSignificantDigits:4});
+const validAddress=a=>/^0x[0-9a-f]{40}$/i.test(a||'');
+
+// ---- keccak-256 + ABI helpers (needed to derive FX100 DataStore keys) ----
 const keccak=(()=>{const RC=[1n,0x8082n,0x800000000000808an,0x8000000080008000n,0x808bn,0x80000001n,0x8000000080008081n,0x8000000000008009n,0x8an,0x88n,0x80008009n,0x8000000an,0x8000808bn,0x800000000000008bn,0x8000000000008089n,0x8000000000008003n,0x8000000000008002n,0x8000000000000080n,0x800an,0x800000008000000an,0x8000000080008081n,0x8000000000008080n,0x80000001n,0x8000000080008008n];
   const ROT=[0,1,62,28,27,36,44,6,55,20,3,10,43,25,39,41,45,15,21,8,18,2,61,56,14],M=(1n<<64n)-1n,rol=(x,n)=>n?((x<<BigInt(n))|(x>>BigInt(64-n)))&M:x;
   return bytes=>{const rate=136,p=new Uint8Array(Math.ceil((bytes.length+1)/rate)*rate);p.set(bytes);p[bytes.length]^=1;p[p.length-1]^=0x80;const s=Array(25).fill(0n);
@@ -143,54 +150,126 @@ const kstr=s=>keccak(unhex(word(32)+word(s.length)+[...s].map(c=>c.charCodeAt(0)
 const sel=sig=>keccak(Uint8Array.from([...sig].map(c=>c.charCodeAt(0)))).slice(0,10);
 const posKey=(account,marketIndex,isLong)=>kwords(account,marketIndex,isLong);    // Position.getPositionKey
 const storeKey=(positionKey,field)=>kwords(positionKey,kstr(field));              // FX100Keys.getKey(key, FIELD)
-const GET_UINT=sel('getUint(bytes32)'),LAST_PRICE=sel('latestRecordedPrices(address)');
-const K_MCF=kstr('MIN_COLLATERAL_FACTOR_FOR_LIQUIDATION'),K_FEE=kstr('POSITION_FEE_FACTOR');
-// eth_calls for one poll: grace window per open position, liquidation config per market (cached), last oracle print per market
-function chainCalls(account,open,cfgHave,tokenOf,c){
+const GET_UINT=sel('getUint(bytes32)'),GET_BOOL=sel('getBool(bytes32)'),LIST_AT=sel('getBytes32ValuesAt(bytes32,uint256,uint256)'),LAST_PRICE=sel('latestRecordedPrices(address)');
+const K_MCF=kstr('MIN_COLLATERAL_FACTOR_FOR_LIQUIDATION'),K_FEE=kstr('POSITION_FEE_FACTOR'),K_LIST=kstr('ACCOUNT_POSITION_LIST');
+const hexWord=(r,i)=>BigInt('0x'+r.slice(2+64*i,66+64*i));
+const okHex=(r,words)=>typeof r==='string'&&/^0x[0-9a-f]*$/i.test(r)&&r.length>=2+64*words;
+
+// ---- deployment discovery: an FX100 site's own market list leads to its contracts ----
+// GET <site>/api/markets?chainId=84532 -> market numbers, symbols, tokens and the vault.
+// vault.dataStore(), vault.oracle(), oracle.eventEmitter() give the rest (same on every FX100 deployment checked).
+function readMarkets(json){
+  const list=json&&Array.isArray(json.markets)?json.markets:null;
+  if(!list||!list.length)return null;
+  const markets={};let vault=null;
+  for(const m of list){if(m.marketIndex==null||!m.indexTokenSymbol)continue;
+    markets[String(m.marketIndex)]={sym:m.indexTokenSymbol,token:String(m.indexToken||'').toLowerCase()};
+    if(!vault&&validAddress(m.vault))vault=m.vault.toLowerCase();}
+  return vault&&Object.keys(markets).length?{vault,markets}:null;
+}
+const discoveryCalls=vault=>[{to:vault,data:sel('dataStore()')},{to:vault,data:sel('oracle()')}];
+const emitterCall=oracle=>({to:oracle,data:sel('eventEmitter()')});
+const readAddress=r=>okHex(r,1)&&hexWord(r,0)>0n?'0x'+r.slice(26,66).toLowerCase():null;
+
+// ---- positions, straight from the DataStore ----
+const listCall=(store,account)=>({to:store,data:LIST_AT+kwords(K_LIST,account).slice(2)+word(0)+word(50)});
+function readKeys(r){
+  if(!okHex(r,2))return null;                                   // failed call: unknown, NOT "no positions"
+  const n=Number(hexWord(r,1));if(!okHex(r,2+n))return null;
+  return Array.from({length:n},(_,i)=>'0x'+r.slice(2+64*(2+i),66+64*(2+i)));
+}
+const FIELDS=['MARKET_INDEX','SIZE_IN_USD','SIZE_IN_TOKENS','COLLATERAL_AMOUNT','INCREASED_AT_TIME','DECREASED_AT_TIME','GRACE_START','GRACE_END'];
+// known = {positionKey: marketIndex} from the previous poll, so config and the last oracle print can ride in the same batch
+function positionCalls(store,oracle,keys,known,cfgHave,markets){
   const out=[],seen=new Set();
-  for(const p of open){const k=keyOf(p),pk=posKey(account,p.marketIndex,p.isLong);
-    out.push({tag:'gs:'+k,to:c.store,data:GET_UINT+storeKey(pk,'GRACE_START').slice(2)},{tag:'ge:'+k,to:c.store,data:GET_UINT+storeKey(pk,'GRACE_END').slice(2)});}
-  for(const p of open){const mi=p.marketIndex;if(seen.has(mi))continue;seen.add(mi);
-    if(!cfgHave[mi])out.push({tag:'mcf:'+mi,to:c.store,data:GET_UINT+kwords(K_MCF,mi).slice(2)},{tag:'fee:'+mi,to:c.store,data:GET_UINT+kwords(K_FEE,mi,false).slice(2)});
-    if(tokenOf[mi])out.push({tag:'px:'+mi,to:c.oracle,data:LAST_PRICE+word(tokenOf[mi])});}
+  keys.forEach((k,i)=>{for(const f of FIELDS)out.push({tag:'u:'+i+':'+f,to:store,data:GET_UINT+storeKey(k,f).slice(2)});
+    out.push({tag:'b:'+i+':IS_LONG',to:store,data:GET_BOOL+storeKey(k,'IS_LONG').slice(2)});});
+  for(const k of keys){const mi=known[k];if(mi==null||seen.has(mi))continue;seen.add(mi);
+    if(!cfgHave[mi])out.push({tag:'mcf:'+mi,to:store,data:GET_UINT+kwords(K_MCF,mi).slice(2)},{tag:'fee:'+mi,to:store,data:GET_UINT+kwords(K_FEE,mi,false).slice(2)});
+    if(markets[mi]&&validAddress(markets[mi].token))out.push({tag:'px:'+mi,to:oracle,data:LAST_PRICE+word(markets[mi].token)});}
   return out;
 }
-function readChain(calls,results){
-  const grace={},cfg={},px={},W=(r,i)=>BigInt('0x'+r.slice(2+64*i,66+64*i));
-  calls.forEach((c,i)=>{const r=results[i];if(typeof r!=='string'||r.length<66)return;const [kind,...rest]=c.tag.split(':'),id=rest.join(':');
-    if(kind==='gs')(grace[id]??={}).start=Number(W(r,0));
-    else if(kind==='ge')(grace[id]??={}).end=Number(W(r,0));
-    else if(kind==='mcf')(cfg[id]??={}).mcf=Number(W(r,0))/1e30;            // FLOAT_PRECISION
-    else if(kind==='fee')(cfg[id]??={}).fee=Number(W(r,0))/1e30;
-    else if(kind==='px'&&r.length>=194&&W(r,1)>0n)px[id]={min:String(W(r,1)),max:String(W(r,2)),ts:Number(W(r,0))};});
-  for(const k in grace)if(grace[k].start==null||grace[k].end==null)delete grace[k];
+// positions: complete reads only. missing: keys whose read was incomplete (keep whatever was shown before).
+function readPositions(keys,calls,results){
+  const raw=keys.map(()=>({})),cfg={},px={};
+  calls.forEach((c,i)=>{const r=results[i];if(!okHex(r,1))return;const [kind,a,b]=c.tag.split(':');
+    if(kind==='u')raw[a][b]=hexWord(r,0);
+    else if(kind==='b')raw[a][b]=hexWord(r,0)===1n;
+    else if(kind==='mcf')(cfg[a]??={}).mcf=Number(hexWord(r,0))/1e30;
+    else if(kind==='fee')(cfg[a]??={}).fee=Number(hexWord(r,0))/1e30;
+    else if(kind==='px'&&okHex(r,3)&&hexWord(r,1)>0n)px[a]={min:String(hexWord(r,1)),max:String(hexWord(r,2)),ts:Number(hexWord(r,0))};});
   for(const k in cfg)if(cfg[k].mcf==null||cfg[k].fee==null)delete cfg[k];
-  return {grace,cfg,px};
+  const positions=[],missing=[];
+  keys.forEach((k,i)=>{const f=raw[i];
+    if(Object.keys(f).length<FIELDS.length+1){missing.push(k);return;}
+    if(f.SIZE_IN_USD===0n)return;
+    positions.push({pkey:k,marketIndex:String(f.MARKET_INDEX),isLong:f.IS_LONG,sizeInUsd:String(f.SIZE_IN_USD),sizeInTokens:String(f.SIZE_IN_TOKENS),
+      collateralAmount:String(f.COLLATERAL_AMOUNT),graceStart:Number(f.GRACE_START),graceEnd:Number(f.GRACE_END),
+      updatedAt:Math.max(Number(f.INCREASED_AT_TIME),Number(f.DECREASED_AT_TIME))});});
+  return {positions,missing,cfg,px};
 }
+
+// ---- Multicall3 (same address on every chain): all reads of a poll in one eth_call ----
+const MULTICALL='0xca11bde05977b3631167028862be2a173976ca11',AGG3=sel('aggregate3((address,bool,bytes)[])');
+function mcEncode(calls){
+  const els=calls.map(c=>{const d=c.data.slice(2),n=d.length/2;return word(c.to)+word(true)+word(96)+word(n)+d.padEnd(Math.ceil(n/32)*64,'0')});
+  let off=calls.length*32,offs='';for(const e of els){offs+=word(off);off+=e.length/2}
+  return AGG3+word(32)+word(calls.length)+offs+els.join('');
+}
+// -> one entry per call: its return data, or undefined if that call reverted. null if the response is unusable.
+function mcDecode(hex,n){
+  if(!okHex(hex,2))return null;
+  try{const b=hex.slice(2),W=o=>Number(BigInt('0x'+b.slice(o*2,o*2+64))),base=W(0);if(W(base)!==n)return null;
+    return Array.from({length:n},(_,i)=>{const e=base+32+W(base+32+i*32),bo=e+W(e+32),bl=W(bo);return W(e)===1?'0x'+b.slice((bo+32)*2,(bo+32+bl)*2):undefined});}
+  catch(e){return null}
+}
+
+// ---- events from the EventEmitter (EventLog1: eventName, then EventLogData with typed key/value items) ----
+function decodeEventData(hex){
+  const b=hex.slice(2),W=o=>BigInt('0x'+b.slice(o*2,o*2+64)),str=o=>{const n=Number(W(o));let s='';for(let i=0;i<n;i++)s+=String.fromCharCode(parseInt(b.slice((o+32+i)*2,(o+33+i)*2),16));return s};
+  const name=str(Number(W(32))),ed=Number(W(64)),items={};
+  ['address','uint','int','bool','bytes32'].forEach((g,gi)=>{
+    const go=ed+Number(W(ed+gi*32)),io=go+Number(W(go)),n=Number(W(io));
+    for(let i=0;i<n;i++){const eo=io+32+Number(W(io+32+i*32)),v=W(eo+32);
+      items[str(eo+Number(W(eo)))]=g==='uint'?v:g==='int'?BigInt.asIntN(256,v):g==='bool'?v===1n:'0x'+v.toString(16).padStart(g==='address'?40:64,'0');}});
+  return {name,items};
+}
+// PositionDecrease logs for the account -> things worth announcing. Order type 5 is a liquidation on FX100.
+function classifyLogs(logs,seen){
+  const out=[];
+  for(const l of logs||[]){
+    const id=l.transactionHash+':'+l.logIndex;if(seen.has(id))continue;
+    let d;try{d=decodeEventData(l.data)}catch(e){continue}
+    if(d.name!=='PositionDecrease')continue;seen.add(id);
+    const it=d.items;
+    out.push({id,tx:l.transactionHash,orderKey:it.orderKey,marketIndex:String(it.marketIndex),isLong:it.isLong,basePnl:num30(it.basePnlUsd),
+      collateral:Number(it.collateralDeltaAmount||0n)/1e6,time:Number(it.decreasedAtTime||0n),
+      kind:it.orderType===5n?'liquidated':it.sizeInUsd===0n?'closed':'partial'});
+  }
+  return out;
+}
+// realised result the way FX100 reports it: price PnL minus the closing fee and funding (liquidation fee not included)
+function netPnl(basePnl,fee){
+  if(!fee)return basePnl;
+  const p=Number(fee['collateralTokenPrice.min']||10n**24n)/1e24,a=k=>Number(fee[k]||0n)/1e6;
+  return basePnl-(a('positionFeeAmount')+a('negativeFundingFeeAmount')-a('positiveFundingFeeAmount'))*p;
+}
+
 // ---- FX100 price API (the one the dApp itself polls): live bid/ask per token, and 1m candles ----
+// Keyed by token address: the market list calls a token "WBTC" where the price API says "BTC", but both give the address.
+// sym is the price API's own symbol, which is also what its candles endpoint expects.
 function readTickers(list){
   const out={};if(!Array.isArray(list))return out;
-  for(const t of list){const lo=Number(t.minPrice),hi=Number(t.maxPrice);if(!(lo>0)||!(hi>0)||!t.tokenSymbol)continue;
-    out[t.tokenSymbol]={min:String(Math.round(lo*1e12)),max:String(Math.round(hi*1e12)),ts:Math.floor(Number(t.updatedAt)/1000)};}
+  for(const t of list){const lo=Number(t.minPrice),hi=Number(t.maxPrice);if(!(lo>0)||!(hi>0)||!t.tokenSymbol||!validAddress(t.tokenAddress))continue;
+    out[t.tokenAddress.toLowerCase()]={min:String(Math.round(lo*1e12)),max:String(Math.round(hi*1e12)),ts:Math.floor(Number(t.updatedAt)/1000),sym:t.tokenSymbol};}
   return out;
 }
-const candlesUrl=(api,chainId,sym,from,to)=>api+'/prices/candles?chainId='+chainId+'&tokenSymbol='+sym+'&period=1m&limit=5&from='+from+'&to='+to;
+const candlesUrl=(api,sym,from,to)=>api+'/prices/candles?chainId='+CHAIN_ID+'&tokenSymbol='+sym+'&period=1m&limit=5&from='+from+'&to='+to;
 // candles: [[time, open, high, low, close], …]. True if price went past liq inside [from, to] (whole minutes only).
 function wasRescued(isLong,liq,candles,from,to){
   if(!(liq>0)||!Array.isArray(candles))return false;
   return candles.some(c=>c[0]>=from&&c[0]<=to&&(isLong?Number(c[3])<=liq:Number(c[2])>=liq));
 }
-const fmtAge=s=>s<90?Math.max(0,Math.round(s))+'s':s<5400?Math.round(s/60)+'m':Math.round(s/3600)+'h';
-const num30=v=>Number(BigInt(v)/10n**18n)/1e12;            // 1e30 fixed-point USD -> number
-const pad=n=>String(n).padStart(2,'0');
-const fmt=s=>{s=Math.max(0,Math.ceil(s));return pad(Math.floor(s/60))+':'+pad(s%60)};
-const fmtUp=s=>{s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600);return '+'+(h?h+':':'')+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
-const pct=v=>{const a=Math.abs(v);return (v<0?'\u2212':'+')+(a>=1000?a.toFixed(0):a.toFixed(1))+'%'};
-const money=(v,signed)=>{const a=Math.abs(v);const t=a.toLocaleString('en-US',a>=1000?{maximumFractionDigits:0}:{minimumFractionDigits:2,maximumFractionDigits:2});
-  return (v<0?'−':signed?'+':'')+'$'+t};
-const price=v=>'$'+v.toLocaleString('en-US',v>=1000?{maximumFractionDigits:1}:v>=1?{minimumFractionDigits:2,maximumFractionDigits:3}:{maximumSignificantDigits:4});
-const keyOf=p=>p.marketIndex+':'+(p.isLong?'L':'S');
-const validAddress=a=>/^0x[0-9a-f]{40}$/i.test(a||'');
 
 // Live numbers for one position. px = {min,max} raw oracle price of the index token. Returns null until a price is known.
 // cfg = {mcf,fee} from the DataStore. The liquidation test mirrors PositionUtils.isPositionLiquidatable:
@@ -227,7 +306,7 @@ function phaseOf(remain,m,rescued){
 
 function pickHero(open,mode,market,now){
   let list=open;
-  if(market){const want=String(market).toUpperCase();list=open.filter(p=>MARKETS[p.marketIndex]===want||p.marketIndex===want);}
+  if(market){const want=String(market).toUpperCase();list=open.filter(p=>p.sym===want);}
   if(!list.length)return null;
   const byRecent=[...list].sort((a,b)=>b.updatedAt-a.updatedAt);
   const pin=/^pin(\d+)$/.exec(mode||'');
@@ -236,131 +315,151 @@ function pickHero(open,mode,market,now){
   return byRecent[0];
 }
 
-// Turns executed decrease orders into things worth announcing. Order type 5 is a liquidation on FX100.
-function classifyEvents(events,openKeys,seen,chainNow,first,collOf){
-  const out=[];
-  for(const e of events){
-    if(seen.has(e.id))continue; seen.add(e.id);
-    if(first&&chainNow-e.timestamp>15)continue;  // history from before the overlay was opened
-    const key=keyOf(e),pnl=num30(e.pnlUsd||0);
-    // margin the position held: last value this overlay saw, else what the closing order reports
-    const coll=(collOf&&collOf[key])||Number(e.initialCollateralDeltaAmount||0)/1e6;
-    out.push({id:e.id,key,marketIndex:e.marketIndex,isLong:e.isLong,timestamp:e.timestamp,pnl,pct:coll>0?pnl/coll*100:null,
-      kind:String(e.orderType)==='5'?'liquidated':openKeys.has(key)?'partial':'closed'});
-  }
-  return out;
-}
-
-// sample = newest (indexed block time - local time) seen. The chain can only be behind real time, so a positive
-// sample proves the local clock is slow; a very negative one means it is fast (normal indexing lag is ~2-5s).
+// sample = newest (chain block time - local time) seen. The chain can only be behind real time, so a positive
+// sample proves the local clock is slow; a very negative one means it is fast (a block is ~2s old on average).
 const clockOffset=sample=>sample==null?0:sample>1?sample:sample<-15?sample+2:0;
-
-const buildQuery=(a,withMarkets)=>`{ _meta{block{timestamp}}
- positions(first:100,orderBy:updatedAt,orderDirection:desc,where:{account:"${a}",sizeInUsd_gt:"0"}){ id marketIndex isLong sizeInUsd sizeInTokens collateralAmount collateralTokenPriceMin leverage openedAt updatedAt }
- tradeActions(first:10,orderBy:timestamp,orderDirection:desc,where:{account:"${a}",eventName:"OrderExecuted",orderType_in:["2","3","4","5"]}){ id orderType marketIndex isLong pnlUsd initialCollateralDeltaAmount timestamp }
- tokenPrices(first:100){ id minPrice maxPrice }${withMarkets?' marketInfos(first:100){ marketIndex indexToken }':''} }`;
 // </core>
 
 const Q=new URLSearchParams(location.search);
 const ADDRESS=(Q.get('address')||'').toLowerCase();
-const NET=Q.get('net')||'sepolia';
 const MODE=Q.get('mode')||'latest';            // latest | soonest | pin<N>
 const MARKET=Q.get('market');                  // e.g. BTC — only ever show this market as the hero
 const USD=Q.get('pnl')==='usd';                // show PnL in dollars instead of % of margin
-const DETAIL=Q.get('detail')==='1';            // extra row: entry, mark, est. liquidation price
+const DETAIL=Q.get('detail')==='1';            // extra row: entry, mark, liquidation price
 const DEMO=Q.has('demo')?(Q.get('demo')||'all'):null;
-const NETCFG=CHAIN[NET];const API=Q.get('api')||NETCFG?.api;const RPC=Q.get('rpc')||NETCFG?.rpc;
-const STALE=60;                                 // seconds after which FX100's last oracle print is called out as old
-const SUBGRAPH=Q.get('subgraph')||{sepolia:'https://api.goldsky.com/api/public/project_cmgz5g9sl0065xhp2aqd9c6sv/subgraphs/synthetics-stats/v0.3.3/gn'}[NET];
+// Every FX100 site whose positions should be shown. Each is discovered from its own API, so nothing about a
+// deployment is hard-coded; sites that turn out to share the same contracts are treated as one.
+const SITES=(Q.get('apps')||'testnet.fx100.club,beta.fx100.club').split(',').map(h=>h.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'')).filter(Boolean)
+  .map(h=>({host:h,api:'https://'+h+'/api',dep:null,nextTry:0}));
+const RPC=Q.get('rpc')||'https://sepolia.base.org';
+const STALE=60;                                // seconds after which a price is called out as old
 document.documentElement.dataset.theme=Q.get('theme')==='light'?'light':'dark';
 if(parseFloat(Q.get('scale'))>0)document.body.style.zoom=parseFloat(Q.get('scale'));
 if(Q.get('strip')==='0')document.getElementById('strip').hidden=true;
 
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const state={tick:{},checked:{},grace:{},cfg:{},px:{},chainAt:0,coll:{},open:[],prices:{},tokenOf:{},lastOk:0,first:true,sample:null,seen:new Set(),flash:null,toast:null,rescued:{},error:null};
+const state={deps:[],head:0,lastBlock:0,open:[],lastOk:0,sample:null,flash:null,toast:null,rescued:{},checked:{},coll:{},seen:new Set(),error:null};
 const STORE='fx100cd:'+ADDRESS;
 try{state.rescued=JSON.parse(localStorage.getItem(STORE)||'{}')||{}}catch(e){}
 const saveRescued=()=>{try{localStorage.setItem(STORE,JSON.stringify(state.rescued))}catch(e){}};
 let demoNow=null;
 const nowSec=()=>demoNow??(Date.now()/1000+clockOffset(state.sample));
-// Price for a position, FX100 sources only, freshest first: FX100's price API (what the dApp shows), then the last
-// oracle print stored on-chain, then the subgraph's copy of it. The last two only move when an order executes.
-const srcOf=p=>{const a=state.tick[MARKETS[p.marketIndex]],b=state.px[p.marketIndex];return a&&(!b||a.ts>=b.ts)?a:b||a};
-const pxOf=p=>srcOf(p)||state.prices[state.tokenOf[p.marketIndex]];
-const pxAge=(p,now)=>srcOf(p)?now-srcOf(p).ts:null;
+
 async function getJson(url){
-  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),6000);
+  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),7000);
   try{const r=await fetch(url,{signal:ac.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json();}
   finally{clearTimeout(timer)}
 }
-async function fetchTickers(){
-  if(!API||!NETCFG)return;
-  try{const m=readTickers(await getJson(API+'/prices/tickers?chainId='+NETCFG.chainId));if(Object.keys(m).length)state.tick=m;}
-  catch(e){console.warn('[fx100-countdown] FX100 price API failed:',e.message||e);}
+// One JSON-RPC batch. Returns results in request order; a failed or rate-limited entry is undefined, never a value.
+async function rpc(reqs){
+  if(!reqs.length)return [];
+  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),8000);
+  try{
+    const r=await fetch(RPC,{method:'POST',headers:{'Content-Type':'application/json'},signal:ac.signal,body:JSON.stringify(reqs.map((q,i)=>({jsonrpc:'2.0',id:i,method:q.method,params:q.params})))});
+    const j=await r.json();if(!Array.isArray(j))throw new Error(j?.error?.message||'bad RPC response');
+    const out=Array(reqs.length);for(const x of j)if(x&&x.error==null)out[x.id]=x.result;return out;
+  }finally{clearTimeout(timer)}
+}
+const ethCall=c=>({method:'eth_call',params:[{to:c.to,data:c.data},'latest']});
+
+// ---------- deployments ----------
+async function discover(site){
+  const m=readMarkets(await getJson(site.api+'/markets?chainId='+CHAIN_ID));
+  if(!m)throw new Error('no markets from '+site.host);
+  const [s,o]=(await rpc(discoveryCalls(m.vault).map(ethCall))).map(readAddress);
+  if(!s||!o)throw new Error('cannot read the vault of '+site.host);
+  const emitter=readAddress((await rpc([ethCall(emitterCall(o))]))[0]);
+  if(!emitter)throw new Error('cannot read the oracle of '+site.host);
+  const same=state.deps.find(d=>d.store===s);
+  if(same){site.dep=same;if(!same.apis.includes(site.api))same.apis.push(site.api);return;}   // e.g. beta promoted to the testnet URL
+  site.dep={id:s.slice(2,10),store:s,oracle:o,emitter,markets:m.markets,apis:[site.api],keys:[],known:{},cfg:{},px:{},tick:{},positions:[],lastOk:0};
+  state.deps.push(site.dep);
+}
+const symOf=(dep,mi)=>dep.tick[dep.markets[mi]?.token]?.sym||dep.markets[mi]?.sym||('MKT '+mi);
+async function fetchTickers(dep){
+  for(const api of dep.apis){
+    try{const m=readTickers(await getJson(api+'/prices/tickers?chainId='+CHAIN_ID));if(Object.keys(m).length){dep.tick=m;dep.api=api;return;}}
+    catch(e){console.warn('[fx100-countdown] price API failed:',api,e.message||e);}
+  }
+}
+// One request per poll for every deployment: latest block, a multicall with each deployment's position list plus the
+// fields of the positions known so far, and the account's logs from every event emitter.
+async function pollChain(withLogs){
+  const deps=state.deps;if(!deps.length)return;
+  const plan=deps.map(d=>({d,keys:d.keys,calls:[listCall(d.store,ADDRESS),...positionCalls(d.store,d.oracle,d.keys,d.known,d.cfg,d.markets)]}));
+  const flat=plan.flatMap(p=>p.calls);
+  const reqs=[{method:'eth_getBlockByNumber',params:['latest',false]},ethCall({to:MULTICALL,data:mcEncode(flat)})];
+  const wantLogs=withLogs&&state.lastBlock;
+  if(wantLogs)reqs.push({method:'eth_getLogs',params:[{address:deps.map(d=>d.emitter),fromBlock:'0x'+Math.max(state.lastBlock+1,state.head-150).toString(16),toBlock:'latest',topics:[null,null,'0x'+word(ADDRESS)]}]});
+  const [blk,raw,logs]=await rpc(reqs);
+  if(blk&&blk.number){const head=parseInt(blk.number,16),ts=parseInt(blk.timestamp,16),local=Date.now()/1000;
+    state.sample=state.sample==null?ts-local:Math.max(state.sample,ts-local);
+    if(!state.lastBlock||Array.isArray(logs))state.lastBlock=head-(state.lastBlock?2:8);   // small overlap; `seen` drops repeats
+    state.head=head;}
+  if(Array.isArray(logs))for(const d of deps)announce(d,classifyLogs(logs.filter(l=>l.address.toLowerCase()===d.emitter),state.seen));
+  const res=mcDecode(raw,flat.length);
+  if(!res)throw new Error('chain read failed');                                            // keep what is on screen
+  let o=0,again=false;
+  for(const {d,keys,calls} of plan){
+    const r=res.slice(o,o+calls.length);o+=calls.length;
+    const live=readKeys(r[0]);if(!live)continue;                                            // unknown, NOT "no positions"
+    const got=readPositions(keys,calls.slice(1),r.slice(1)),prev=new Map(d.positions.map(p=>[p.pkey,p])),on=new Set(live);
+    Object.assign(d.cfg,got.cfg);Object.assign(d.px,got.px);
+    d.positions=[...got.positions.map(p=>{const coll=Number(p.collateralAmount)/1e6,size=num30(p.sizeInUsd);
+        return {...p,dep:d,key:d.id+':'+p.marketIndex+':'+(p.isLong?'L':'S'),token:d.markets[p.marketIndex]?.token,sym:symOf(d,p.marketIndex),leverage:coll>0?size/coll:0};}),
+      ...got.missing.map(k=>prev.get(k)).filter(Boolean)].filter(p=>on.has(p.pkey));
+    if(live.join()!==keys.join()||d.positions.some(p=>!d.cfg[p.marketIndex])){d.keys=live;again=true;}   // new position or market: read its fields right away
+    d.known=Object.fromEntries(d.positions.map(p=>[p.pkey,p.marketIndex]));
+    for(const p of d.positions)state.coll[p.key]=Number(p.collateralAmount)/1e6;
+    d.lastOk=Date.now();
+  }
+  return again;
+}
+// a close / liquidation / partial close just happened on-chain
+async function announce(dep,events){
+  for(const e of events){
+    const key=dep.id+':'+e.marketIndex+':'+(e.isLong?'L':'S');
+    if(e.kind==='partial'){state.toast={key,until:Date.now()+7000,html:'partial close · <b>window unchanged</b>'};continue;}
+    let fee=null;
+    try{const [rc]=await rpc([{method:'eth_getTransactionReceipt',params:[e.tx]}]);
+      for(const l of (rc&&rc.logs)||[]){if(l.address.toLowerCase()!==dep.emitter)continue;let d;try{d=decodeEventData(l.data)}catch(x){continue}
+        if(d.name==='PositionFeesCollected'&&d.items.orderKey===e.orderKey)fee=d.items;}}
+    catch(x){}
+    const pnl=netPnl(e.basePnl,fee),coll=state.coll[key]||e.collateral;
+    const f={kind:e.kind,marketIndex:e.marketIndex,sym:symOf(dep,e.marketIndex),isLong:e.isLong,pnl,pct:coll>0?pnl/coll*100:null,
+      until:Date.now()+(e.kind==='liquidated'?14000:9000)};
+    if(!state.flash||Date.now()>=state.flash.until||e.kind==='liquidated')state.flash=f;
+  }
 }
 // Was this position already past its liquidation price earlier in its window, before the overlay was looking? (FX100 candles)
 async function backfillRescue(p,now){
-  const k=keyOf(p),g=state.grace[k],sym=MARKETS[p.marketIndex],m=metrics(p,pxOf(p),state.cfg[p.marketIndex]);
-  if(!API||!NETCFG||!g||!sym||!m||m.liq==null||state.rescued[k]||state.checked[k]===g.start||now>=g.end)return;
-  state.checked[k]=g.start;
-  try{const j=await getJson(candlesUrl(API,NETCFG.chainId,sym,g.start,Math.min(Math.floor(now),g.end)));
-    if(wasRescued(p.isLong,m.liq,j&&j.candles,g.start,g.end)){state.rescued[k]=1;saveRescued();}}
-  catch(e){delete state.checked[k];}
-}
-async function fetchChain(){
-  if(!state.open.length||!RPC||!NETCFG)return;
-  const calls=chainCalls(ADDRESS,state.open,state.cfg,state.tokenOf,NETCFG);
-  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),8000);
-  try{
-    const r=await fetch(RPC,{method:'POST',headers:{'Content-Type':'application/json'},signal:ac.signal,
-      body:JSON.stringify(calls.map((c,i)=>({jsonrpc:'2.0',id:i,method:'eth_call',params:[{to:c.to,data:c.data},'latest']})))});
-    const j=await r.json();if(!Array.isArray(j))throw new Error(j?.error?.message||'bad RPC response');
-    const res=[];for(const x of j)res[x.id]=x.result;
-    const got=readChain(calls,res);
-    Object.assign(state.cfg,got.cfg);Object.assign(state.px,got.px);
-    for(const k in got.grace)if(got.grace[k].end>0)state.grace[k]=got.grace[k];
-    if(Object.keys(got.grace).length)state.chainAt=Date.now();
-  }catch(e){console.warn('[fx100-countdown] chain read failed:',e.message||e);}
-  finally{clearTimeout(timer)}
-}
-const symOf=mi=>MARKETS[mi]||('MKT '+mi);
-
-async function gql(query){
-  const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),8000);
-  try{
-    const r=await fetch(SUBGRAPH,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query}),signal:ac.signal});
-    const j=await r.json();
-    if(j.errors||!j.data)throw new Error(j.errors?.[0]?.message||'empty response');   // never treat a rejected query as "no data"
-    return j.data;
-  }finally{clearTimeout(timer)}
-}
-function ingest(d){
-  const local=Date.now()/1000,chain=d._meta.block.timestamp;
-  state.sample=state.sample==null?chain-local:Math.max(state.sample,chain-local);
-  for(const m of d.marketInfos||[])state.tokenOf[m.marketIndex]=m.indexToken;
-  for(const t of d.tokenPrices||[])state.prices[t.id]={min:t.minPrice,max:t.maxPrice};
-  const open=d.positions||[],keys=new Set(open.map(keyOf));
-  const news=classifyEvents(d.tradeActions||[],keys,state.seen,chain,state.first,state.coll);
-  state.coll=Object.fromEntries(open.map(p=>[keyOf(p),Number(p.collateralAmount)/1e6*(Number(p.collateralTokenPriceMin||1e24)/1e24)]));
-  const big=news.find(e=>e.kind==='liquidated')||news.find(e=>e.kind==='closed');
-  if(big)state.flash={...big,until:Date.now()+(big.kind==='liquidated'?14000:9000),fresh:true};
-  for(const e of news)if(e.kind==='partial')state.toast={key:e.key,until:Date.now()+7000,html:'partial close · <b>window unchanged</b>'};
-  for(const k in state.grace)if(!keys.has(k)){delete state.grace[k];delete state.checked[k];}   // closed: a re-open gets a brand new window
-  let dirty=false;for(const k in state.rescued)if(!keys.has(k)){delete state.rescued[k];dirty=true}
-  if(dirty)saveRescued();
-  state.open=open;state.first=false;state.lastOk=Date.now();state.error=null;
+  const m=metrics(p,pxOf(p),p.dep.cfg[p.marketIndex]),api=p.dep.api||p.dep.apis[0];
+  if(!m||m.liq==null||state.rescued[p.key]||state.checked[p.key]===p.graceStart||now>=p.graceEnd)return;
+  state.checked[p.key]=p.graceStart;
+  try{const j=await getJson(candlesUrl(api,p.sym,p.graceStart,Math.min(Math.floor(now),p.graceEnd)));
+    if(wasRescued(p.isLong,m.liq,j&&j.candles,p.graceStart,p.graceEnd)){state.rescued[p.key]=1;saveRescued();}}
+  catch(e){delete state.checked[p.key];}
 }
 async function poll(){
-  try{
-    const [d]=await Promise.all([gql(buildQuery(ADDRESS,!Object.keys(state.tokenOf).length)),fetchTickers()]);
-    ingest(d);await fetchChain();
-    const now=nowSec();for(const p of state.open)backfillRescue(p,now);
-  }
-  catch(e){state.error=e;console.warn('[fx100-countdown] poll failed:',e.message||e);}
+  await Promise.all(SITES.filter(s=>!s.dep&&Date.now()>=s.nextTry).map(s=>discover(s).catch(e=>{s.nextTry=Date.now()+20000;state.error=e;console.warn('[fx100-countdown] discovery failed:',s.host,e.message||e);})));
+  await Promise.all([...state.deps.map(fetchTickers),
+    pollChain(true).then(again=>again&&pollChain(false)).catch(e=>{state.error=e;console.warn('[fx100-countdown] chain poll failed:',e.message||e);})]);
+  for(const d of state.deps)for(const p of d.positions)p.sym=symOf(d,p.marketIndex);
+  state.open=state.deps.flatMap(d=>d.positions);
+  state.lastOk=Math.max(0,...state.deps.map(d=>d.lastOk));
+  const keys=new Set(state.open.map(p=>p.key));let dirty=false;
+  for(const k in state.rescued)if(!keys.has(k)&&state.deps.every(d=>d.lastOk)){delete state.rescued[k];delete state.checked[k];dirty=true}
+  if(dirty)saveRescued();
+  const now=nowSec();for(const p of state.open)backfillRescue(p,now);
   render();
   setTimeout(poll,3000);
 }
+// Price for a position, FX100 sources only, freshest first: the deployment's price API (what the dApp shows),
+// then the last oracle print stored on-chain (only moves when an order executes in that market).
+const srcOf=p=>{const a=p.dep.tick[p.token],b=p.dep.px[p.marketIndex];return a&&(!b||a.ts>=b.ts)?a:b||a};
+const pxOf=srcOf;
+const pxAge=(p,now)=>srcOf(p)?now-srcOf(p).ts:null;
 
 // ---------- rendering ----------
 const cache=new Map();
@@ -385,14 +484,13 @@ function setHud(phase,tone,cls){
     lastPhase=phase;
   }
 }
-function setHead(mi,isLong,lev){
-  put('sym',esc(mi==null?'FX100':symOf(mi)));
+function setHead(sym,isLong,lev){
+  put('sym',esc(sym==null?'FX100':sym));
   const side=$('side');side.hidden=isLong==null;
   if(isLong!=null){side.textContent=isLong?'LONG':'SHORT';side.classList.toggle('short',!isLong);}
   put('lev',lev?esc(lev)+'x':'');
 }
 const PHASES={
-  sync:     {tone:'neutral',label:'Protection window',badge:'SYNCING',note:'reading the position from the chain…',cls:''},
   protected:{tone:'green',label:'Protection window',badge:'PROTECTED',note:'shield active · <b>no forced close</b>',cls:''},
   final:    {tone:'green',label:'Protection window',badge:'FINAL 60s',note:'shield drops at <b>00:00</b>',cls:'tint tick solid'},
   rescue:   {tone:'amber',label:'Recover before',badge:'RESCUE',note:'past liq price · <b>shield is holding</b>',cls:'tint alarm solid'},
@@ -403,19 +501,18 @@ const PHASES={
   imminent: {tone:'red',  label:'Minute 16 · unprotected',badge:'LIQUIDATION RISK',note:'past liq price · <b>liquidation pending</b>',cls:'tint alarm solid'},
 };
 function viewOf(p,now){
-  const k=keyOf(p), g=state.grace[k], m=metrics(p,pxOf(p),state.cfg[p.marketIndex]), age=pxAge(p,now);
-  p.graceEnd=g?g.end:0;
-  if(!g)return {p,k,m,remain:0,span:WINDOW,phase:'sync',def:PHASES.sync,clock:'\u2013\u2013:\u2013\u2013',age};
-  const remain=g.end-now, span=Math.max(1,g.end-g.start);
+  const k=p.key, m=metrics(p,pxOf(p),p.dep.cfg[p.marketIndex]), age=pxAge(p,now);
+  const remain=p.graceEnd-now, span=p.graceEnd>p.graceStart&&p.graceStart>0?p.graceEnd-p.graceStart:WINDOW;
   let phase=phaseOf(remain,m,!!state.rescued[k]);
   if(phase==='rescue'&&!state.rescued[k]){state.rescued[k]=1;saveRescued();}
   if(remain>0&&remain<=60)phase=phase==='rescue'?'lastcall':phase==='protected'?'final':phase;
   return {p,k,m,remain,span,phase,def:PHASES[phase],clock:remain>0?fmt(remain):fmtUp(-remain),age};
 }
+const levOf=p=>p.leverage>=10?p.leverage.toFixed(0):p.leverage.toFixed(1).replace(/\.0$/,'');
 function renderHero(v){
   const {p,m,def}=v;
   setHud(v.phase,def.tone,def.cls);
-  setHead(p.marketIndex,p.isLong,(Number(p.leverage)/1e4).toFixed(0));
+  setHead(p.sym,p.isLong,levOf(p));
   put('label',def.label);put('badge',def.badge);
   setTime(v.clock,v.clock.length>6);
   setSegs(Math.max(0,v.remain),v.span);
@@ -429,13 +526,13 @@ function renderHero(v){
   }else{put('pnl','&mdash;');put('pnlp','');put('entry','&mdash;');put('mark','&mdash;');put('liq','&mdash;');put('bufK','MARGIN BUFFER');$('buf').style.width='0%';}
   const t=state.toast&&state.toast.key===v.k&&Date.now()<state.toast.until?state.toast.html:null;
   // if FX100's price API is unreachable the fallback is the last on-chain print: say how old it is instead of presenting it as live
-  const old=v.age!=null&&v.age>STALE&&v.phase!=='sync'?'FX100 price feed delayed · <b>'+fmtAge(v.age)+' old</b>':null;
+  const old=v.age!=null&&v.age>STALE?'FX100 price feed delayed · <b>'+fmtAge(v.age)+' old</b>':null;
   put('note',t||old||def.note);
 }
 function renderFlash(f){
   const liq=f.kind==='liquidated',up=f.pnl>=0;
   setHud(f.kind,liq?'red':up?'green':'neutral','tint solid bare');
-  setHead(f.marketIndex,f.isLong,'');
+  setHead(f.sym,f.isLong,'');
   put('label',liq?'Position liquidated':'Position closed');
   put('badge',liq?'LIQUIDATED':up?'CLOSED IN PROFIT':'CLOSED');
   const s=USD||f.pct==null?money(f.pnl,true):pct(f.pct);setTime(s,s.length>7);
@@ -449,17 +546,16 @@ function renderIdle(msg,badge){
 }
 function renderStrip(others,now){
   put('strip',others.map(p=>{const v=viewOf(p,now),m=v.m;
-    
     const q=m?'<span class="q '+(m.pnl>=0?'pos':'neg')+'">'+(USD?money(m.pnl,true):pct(m.pnlPct))+'</span>':'<span class="q flat">&mdash;</span>';
-    return '<div class="row" data-tone="'+v.def.tone+'"><span class="s">'+esc(symOf(p.marketIndex))+'</span><span class="d '+(p.isLong?'pos':'neg')+'">'+(p.isLong?'LONG':'SHORT')+
-      '</span><span class="x">'+(Number(p.leverage)/1e4).toFixed(0)+'x</span><span class="m"><u style="width:'+Math.max(0,Math.min(1,v.remain/v.span))*100+'%"></u></span><span class="t">'+v.clock+'</span>'+q+'</div>';
+    return '<div class="row" data-tone="'+v.def.tone+'"><span class="s">'+esc(p.sym)+'</span><span class="d '+(p.isLong?'pos':'neg')+'">'+(p.isLong?'LONG':'SHORT')+
+      '</span><span class="x">'+levOf(p)+'x</span><span class="m"><u style="width:'+Math.max(0,Math.min(1,v.remain/v.span))*100+'%"></u></span><span class="t">'+v.clock+'</span>'+q+'</div>';
   }).join(''));
 }
 function render(){
   const now=nowSec();
   const online=DEMO||Date.now()-state.lastOk<15000;
   $('live').classList.toggle('off',!online);put('liveT',DEMO?'DEMO':online?'LIVE':'RECONNECTING');
-  if(!DEMO&&!state.lastOk){renderIdle(state.error?'cannot reach the FX100 subgraph · <b>retrying</b>':'connecting…','OFFLINE');put('strip','');return;}
+  if(!DEMO&&!state.lastOk){renderIdle(state.error?'cannot reach FX100 · <b>retrying</b>':'connecting…','OFFLINE');put('strip','');return;}
   const hero=pickHero(state.open,MODE,MARKET,now);
   if(state.flash&&Date.now()<state.flash.until)renderFlash(state.flash);
   else if(hero)renderHero(viewOf(hero,now));
@@ -468,9 +564,11 @@ function render(){
 }
 
 // ---------- demo: ?demo cycles every situation with synthetic data, ?demo=<name> holds one ----------
+const DEMO_DEP={id:'demo',cfg:{},px:{},tick:{},apis:[],markets:{}};
+const DEMO_SYM={1:'BTC',2:'ETH',5:'SOL',12:'NEAR'},DEMO_BASE={1:96400,2:3312,5:187.4,12:3.304};
 function demoPos(mi,isLong,size,lev,entry,age,t0){
-  return {id:mi+isLong,marketIndex:String(mi),isLong,sizeInUsd:String(BigInt(size)*10n**30n),sizeInTokens:String(BigInt(Math.round(size/entry*1e9))*10n**9n),
-    collateralAmount:String(Math.round(size/lev*1e6)),collateralTokenPriceMin:'1'+'0'.repeat(24),leverage:String(lev*1e4),openedAt:t0-age,updatedAt:t0-age};   // demo: window = 900s from open
+  return {dep:DEMO_DEP,key:'demo:'+mi+':'+(isLong?'L':'S'),sym:DEMO_SYM[mi],token:'demo'+mi,marketIndex:String(mi),isLong,sizeInUsd:String(BigInt(size)*10n**30n),
+    sizeInTokens:String(BigInt(Math.round(size/entry*1e9))*10n**9n),collateralAmount:String(Math.round(size/lev*1e6)),leverage:lev,updatedAt:t0-age,graceStart:t0-age,graceEnd:t0-age+WINDOW};
 }
 const DEMOS={
   standby:   t=>({open:[]}),
@@ -482,28 +580,26 @@ const DEMOS={
   lastcall:  t=>({open:[demoPos(2,false,12000,100,3312,861,t)],move:{2:.0079}}),
   standard:  t=>({open:[demoPos(1,true,25000,50,96400,1092,t)],move:{1:.0102}}),
   imminent:  t=>({open:[demoPos(2,false,12000,100,3312,903,t)],move:{2:.0084}}),
-  liquidated:t=>({open:[],flash:{kind:'liquidated',marketIndex:'2',isLong:false,pnl:-118.42,pct:-98.7}}),
-  closed:    t=>({open:[],flash:{kind:'closed',marketIndex:'1',isLong:true,pnl:1284.5,pct:256.9}}),
+  liquidated:t=>({open:[],flash:{kind:'liquidated',sym:'ETH',isLong:false,pnl:-118.42,pct:-98.7}}),
+  closed:    t=>({open:[],flash:{kind:'closed',sym:'BTC',isLong:true,pnl:1284.5,pct:256.9}}),
   multi:     t=>({open:[demoPos(5,true,8000,40,187.4,95,t),demoPos(1,true,25000,50,96400,512,t),demoPos(2,false,12000,20,3312,1310,t),demoPos(12,true,900,75,3.304,640,t)],move:{5:.0031,1:-.0171,2:-.004,12:-.0041}}),
 };
 function runDemo(){
-  const names=DEMOS[DEMO]?[DEMO]:Object.keys(DEMOS);let i=-1,t0=0;
-  const BASE={1:96400,2:3312,5:187.4,12:3.304};
-  const next=()=>{i=(i+1)%names.length;t0=Date.now()/1000;const s=DEMOS[names[i]](t0);
-    state.open=s.open;state.rescued={};state.prices={};state.tokenOf={};state.grace={};state.cfg={};state.px={};
-    for(const p of s.open){state.grace[keyOf(p)]={start:p.openedAt,end:p.openedAt+WINDOW};state.cfg[p.marketIndex]={mcf:['1','2','5'].includes(p.marketIndex)?0.005:0.01,fee:0.0005};}
-    for(const p of s.open){state.tokenOf[p.marketIndex]='t'+p.marketIndex;const v=String(Math.round(BASE[p.marketIndex]*(1+(s.move?.[p.marketIndex]||0))*1e12));state.prices['t'+p.marketIndex]={min:v,max:v};
-      if(s.rescued)state.rescued[keyOf(p)]=1;}
+  const names=DEMOS[DEMO]?[DEMO]:Object.keys(DEMOS);let i=-1;
+  const next=()=>{i=(i+1)%names.length;const t0=Date.now()/1000,s=DEMOS[names[i]](t0);
+    state.open=s.open;state.rescued={};DEMO_DEP.tick={};
+    for(const p of s.open){DEMO_DEP.cfg[p.marketIndex]={mcf:['1','2','5'].includes(p.marketIndex)?0.005:0.01,fee:0.0005};
+      const v=String(Math.round(DEMO_BASE[p.marketIndex]*(1+(s.move?.[p.marketIndex]||0))*1e12));DEMO_DEP.tick[p.token]={min:v,max:v,ts:1e12};
+      if(s.rescued)state.rescued[p.key]=1;}
     state.flash=s.flash?{...s.flash,until:Date.now()+1e9}:null;render();};
   next();if(names.length>1)setInterval(next,(parseFloat(Q.get('hold'))||6)*1000);
 }
 
 if(DEMO){runDemo();}
-else if(!validAddress(ADDRESS)){state.lastOk=0;renderIdle(ADDRESS?'that wallet address is not valid · <b>check ?address=</b>':'no wallet set · <b>add ?address=0x…</b>','SETUP');}
-else if(!SUBGRAPH){renderIdle('unknown network · <b>set ?net= or ?subgraph=</b>','SETUP');}
+else if(!validAddress(ADDRESS)){renderIdle(ADDRESS?'that wallet address is not valid · <b>check ?address=</b>':'no wallet set · <b>add ?address=0x…</b>','SETUP');}
 else poll();
 // local tick between polls keeps the countdown smooth
-if(DEMO||(validAddress(ADDRESS)&&SUBGRAPH))setInterval(render,250);
+if(DEMO||validAddress(ADDRESS))setInterval(render,250);
 </script>
 </body>
 </html>
