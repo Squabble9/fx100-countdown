@@ -109,7 +109,7 @@ function render(now){
     else idle();
   } else {
     const sym=(MARKETS[hero.marketIndex]||('MKT '+hero.marketIndex));
-    const lev=dec(hero.leverage,30).toFixed(0);
+    const lev=(Number(hero.leverage)/1e4).toFixed(0);
     const remain=hero.openedAt+WINDOW-now;
     const hud=$('hud');
     if(remain>0){
@@ -137,7 +137,7 @@ function render(now){
     const remain=p.openedAt+WINDOW-now;
     const sym=(MARKETS[p.marketIndex]||('MKT '+p.marketIndex));
     const r=document.createElement('div');r.className='row';
-    r.innerHTML=`<span class="s">${sym}</span><span>${p.isLong?'LONG':'SHORT'}</span><span class="x">${dec(p.leverage,30).toFixed(0)}x</span><span class="t">${remain>0?fmt(remain):'m16'}</span>`;
+    r.innerHTML=`<span class="s">${sym}</span><span>${p.isLong?'LONG':'SHORT'}</span><span class="x">${(Number(p.leverage)/1e4).toFixed(0)}x</span><span class="t">${remain>0?fmt(remain):'m16'}</span>`;
     strip.appendChild(r);
   }
 }
